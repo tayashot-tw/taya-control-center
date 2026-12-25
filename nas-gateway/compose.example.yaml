@@ -1,0 +1,69 @@
+services:
+  beszel:
+    image: henrygd/beszel:0.21.0
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:18090:8090"
+    volumes:
+      - ./beszel_data:/beszel_data
+    environment:
+      USER_EMAIL: monitor@example.com
+      USER_PASSWORD: ${BESZEL_BOOTSTRAP_PASSWORD:?Required}
+      TRUSTED_AUTH_HEADER: X-Taya-Identity
+      TRUSTED_PROXY_IPS: 172.31.92.10
+      CONTAINER_DETAILS: "false"
+      DISABLE_SSH: "false"
+    networks:
+      monitor:
+        ipv4_address: 172.31.92.11
+    mem_limit: 256m
+  gateway:
+    image: taya-monitor-gateway:dashboard-v22
+    build: ./gateway
+    volumes:
+      - control_logs:/var/lib/taya-control-logs
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:18091:8080"
+    environment:
+      OTS_URL: https://tak.example.com
+      HUB_URL: http://beszel:8090
+      PUBLIC_ORIGIN: https://monitor.example.com
+      ADDITIONAL_ORIGINS: https://example.com:18443
+      CONTROL_LOG_DIR: /var/lib/taya-control-logs
+      MONITOR_EMAIL: monitor@example.com
+      ROUTER_TOKEN: ${ROUTER_TOKEN:?Required}
+    depends_on:
+      - beszel
+    networks:
+      monitor:
+        ipv4_address: 172.31.92.10
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 128m
+  router-poll:
+    build:
+      context: .
+      dockerfile: router-poll.Dockerfile
+    restart: unless-stopped
+    network_mode: host
+    environment:
+      ROUTER_TOKEN: ${ROUTER_TOKEN:?Required}
+      ROUTER_INGEST_URL: http://127.0.0.1:18091/_taya/router-ingest
+    volumes:
+      - ./ssh:/ssh:ro
+    depends_on:
+      - gateway
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 64m
+networks:
+  monitor:
+    ipam:
+      config:
+        - subnet: 172.31.92.0/24
+
+volumes:
+  control_logs: {}

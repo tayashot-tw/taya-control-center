@@ -1,0 +1,21 @@
+import test from 'node:test';import assert from 'node:assert/strict';import http from 'node:http';import {readFile} from 'node:fs/promises';import vm from 'node:vm';import {createGateway} from './server.mjs';
+test('Native HTML gets shared logout and gateway session is revoked',async()=>{
+ const hub=http.createServer((req,res)=>{assert.equal(req.headers['accept-encoding'],'identity');const html='<!doctype html><html><head><title>Beszel</title></head><body>Native charts</body></html>';res.writeHead(200,{'Content-Type':'text/html','Content-Length':Buffer.byteLength(html),ETag:'old'});res.end(html);});await new Promise(r=>hub.listen(0,'127.0.0.1',r));
+ const mock=async url=>Response.json(url.pathname==='/api/me'?{username:'admin',active:true,roles:[{name:'administrator'}]}:{response:{csrf_token:'csrf'}});
+ const gateway=createGateway({PUBLIC_ORIGIN:'https://monitor.example',HUB_URL:'http://127.0.0.1:'+hub.address().port},mock);await new Promise(r=>gateway.listen(0,'127.0.0.1',r));const base='http://127.0.0.1:'+gateway.address().port;
+ const post=(path,data={},Cookie='')=>fetch(base+path,{method:'POST',headers:{Origin:'https://monitor.example','Content-Type':'application/json',Cookie},body:JSON.stringify(data)});
+ try{
+ const login=await post('/_taya/auth/login',{username:'admin',password:'fake'});const Cookie=login.headers.get('set-cookie').split(';')[0];
+ const html=await fetch(base+'/system/test',{headers:{Cookie,'Accept-Encoding':'gzip'}});assert.equal(html.status,200);assert.match(await html.text(),/<script src="\/_taya\/session.js" defer><\/script>/);assert.equal(html.headers.get('etag'),null);
+ assert.equal((await fetch(base+'/_taya/session.js',{headers:{Cookie}})).status,200);
+ const out=await post('/_taya/auth/logout',{},Cookie);assert.equal(out.status,200);assert.match(out.headers.get('set-cookie'),/Max-Age=0/);
+ for(const path of ['/_taya/me','/_taya/edgeai/status','/api/collections/systems/records','/_taya/session.js'])assert.equal((await fetch(base+path,{headers:{Cookie}})).status,401);
+ const back=await fetch(base+'/system/test',{headers:{Cookie},redirect:'manual'});assert.equal(back.status,302);assert.equal(back.headers.get('location'),'/_taya/login');
+ }finally{gateway.closeAllConnections();hub.closeAllConnections();await Promise.all([new Promise(r=>gateway.close(r)),new Promise(r=>hub.close(r))]);}
+});
+test('Native menu logout calls central logout before clearing local state',async()=>{
+ const handlers={},events=[],item={textContent:'登出'};const source=await readFile(new URL('./session.js',import.meta.url),'utf8');
+ const ctx={document:{addEventListener:(type,fn)=>handlers[type]=fn},window:{addEventListener(){},alert:()=>events.push('error')},fetch:async(path,opts)=>{assert.equal(path,'/_taya/auth/logout');assert.equal(opts.method,'POST');events.push('request');return {ok:true};},localStorage:{removeItem:()=>events.push('local-clear')},sessionStorage:{removeItem(){}},location:{replace:path=>events.push(path)},AbortSignal};
+ vm.runInNewContext(source,ctx);handlers.click({type:'click',target:{closest:s=>s.includes('role=')?item:null},preventDefault:()=>events.push('prevent'),stopImmediatePropagation:()=>events.push('stop')});await new Promise(r=>setImmediate(r));assert.deepEqual(events,['prevent','stop','request','local-clear','/_taya/login']);
+});
+test('Failed central logout does not clear local auth or claim success',async()=>{const handlers={},events=[];const button={disabled:false};const source=await readFile(new URL('./session.js',import.meta.url),'utf8');vm.runInNewContext(source,{document:{addEventListener:(type,fn)=>handlers[type]=fn},window:{addEventListener(){},alert:()=>events.push('error')},fetch:async()=>({ok:false}),localStorage:{removeItem:()=>events.push('cleared')},sessionStorage:{removeItem(){}},location:{replace:()=>events.push('redirect')},AbortSignal});handlers.click({type:'click',target:{closest:s=>s.includes('data-taya')?button:null},preventDefault(){},stopImmediatePropagation(){}});await new Promise(r=>setImmediate(r));assert.deepEqual(events,['error']);assert.equal(button.disabled,false);});

@@ -1,0 +1,38 @@
+*{box-sizing:border-box}
+body{margin:0;background:#080d17;color:#e8eefb;font:22px "Segoe UI","Microsoft JhengHei",sans-serif;font-variant-numeric:tabular-nums;overflow:hidden}
+main{width:1920px;height:1080px;padding:32px 50px;background:radial-gradient(ellipse at 0 0,#172b42,transparent 64%)}
+header,.line,footer{display:flex;align-items:center;justify-content:space-between}
+header{height:70px;margin-bottom:24px;gap:30px}
+h1,h2{margin:0;font-weight:700}h1{font-size:44px;letter-spacing:6px}h1 span{font-size:30px;color:#c8d6eb;letter-spacing:3px;margin-left:12px}
+#mode{padding:7px 18px;border-radius:8px;color:#a8ecd8;background:#173c3a}
+#health{margin-left:auto;color:#8ae4ca}#health.warn,.warn{color:#ffc088}
+time,small,footer,.neural .line span,.detail,.rates,#phase{color:#aabbd5}
+time{font-size:22px}small,footer{font-size:19px}
+.markets,.layout,aside{display:grid;gap:22px}.markets{grid-template-columns:1fr 1fr;margin-bottom:22px}
+article{background:#101a2b;border:1px solid #2b3b53;border-radius:20px;padding:25px 30px}
+.market{height:304px;display:flex;flex-direction:column;justify-content:space-between;border-top:4px solid var(--accent)}
+#PAXG{--accent:#f6cc76}#KAS{--accent:#6bdcc8}
+.market h2{color:var(--accent);font-size:38px;letter-spacing:1px}
+.market h2 span{font-size:23px;color:#9cacc7}
+.market .line>div{display:flex;flex-direction:column;gap:3px;min-width:220px}
+.market b{color:#f5f7fc}.market .bid,.market .ask{font-size:39px;line-height:64px}
+.market .bid{color:#8ae4ca}.market .ask{color:#ffaeb7}
+.detail{border-top:1px solid #2b3b53;padding-top:17px;font-size:23px}
+.detail b{font-size:26px;margin:0 5px}
+.layout{grid-template-columns:1fr 549px;height:548px}
+.neural{height:548px;padding:22px 28px}
+.neural h2,.reward h2{font-size:26px}#focus{color:#c2afff;margin-left:10px}#activity-age{font-size:19px}
+#groups{display:grid;grid-template-columns:repeat(4,1fr);gap:11px;margin:17px 0}
+.group{background:#19263b;border-radius:10px;padding:13px 16px;color:#b6c6e2;font-size:18px}
+.group b{float:right;font-size:21px;color:#8ae4ca}
+.group.reward b{color:#c6b1ff}.group.punish b{color:#ff9fa7}
+meter{width:100%;height:12px;display:block;margin-top:10px}
+#raster{background:#080f1b;border-radius:9px;width:100%;height:220px;margin-top:12px}
+aside{grid-template-rows:148px 190px 166px}
+.account b{display:block;color:#ffdf9f;font-size:43px;margin-top:4px}
+#side{font-size:56px;color:#c4b4ff}#phase{max-width:270px;text-align:right}
+.rates{margin-top:17px;border-top:1px solid #2b3b53;padding-top:17px;font-size:18px}
+.rates b{color:#edf4ff;font-size:21px;margin-left:8px}
+.reward meter{margin:14px 0;height:19px}footer{margin-top:21px;letter-spacing:1px}
+[data-side=BUY],#side[data-side=BUY],.market [data-side=BUY]{color:#8ae4ca}
+[data-side=SELL],#side[data-side=SELL],.market [data-side=SELL]{color:#ffaeb7}

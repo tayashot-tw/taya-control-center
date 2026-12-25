@@ -1,0 +1,9 @@
+{
+  "profit_target_usdt": "1000",
+  "max_loss_usdt": "0",
+  "max_drawdown_pct": "0",
+  "max_runtime_minutes": "0",
+  "below_minimum": true,
+  "profit_action": "sell_to_usdt",
+  "loss_action": "hold_assets"
+}

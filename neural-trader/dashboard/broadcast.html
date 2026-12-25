@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="fly-broadcast" content="dual-20261222-1">
+<title>FLY · PAXG + KAS 神經交易觀察室</title>
+<link rel="stylesheet" href="/broadcast.css?v=dual-20261222-1">
+<script src="/broadcast.js?v=dual-20261222-1" defer></script>
+</head>
+<body>
+<main>
+<header>
+  <h1>FLY <span>神經交易觀察室</span></h1>
+  <strong id="mode">—</strong>
+  <div id="health">等候資料</div>
+  <time id="clock">—</time>
+</header>
+<section class="markets">
+  <article class="market" id="PAXG">
+    <div class="line"><h2>PAXG <span>/ USDT</span></h2><time>等待報價</time></div>
+    <div class="line"><div><small>買一</small><b class="bid">—</b></div><div><small>賣一</small><b class="ask">—</b></div>
+    <div><small>分鐘收盤價</small><canvas width="246" height="64"></canvas></div></div>
+    <div class="line detail"><span>持倉 <b class="amount">—</b> PAXG</span><span>本輪動作 <b class="action">—</b></span></div>
+  </article>
+  <article class="market" id="KAS">
+    <div class="line"><h2>KAS <span>/ USDT</span></h2><time>等待報價</time></div>
+    <div class="line"><div><small>買一</small><b class="bid">—</b></div><div><small>賣一</small><b class="ask">—</b></div>
+    <div><small>分鐘收盤價</small><canvas width="246" height="64"></canvas></div></div>
+    <div class="line detail"><span>持倉 <b class="amount">—</b> KAS</span><span>本輪動作 <b class="action">—</b></span></div>
+  </article>
+</section>
+<section class="layout">
+  <article class="neural">
+    <div class="line"><h2>神經放電實測 <span id="focus"></span></h2><span id="activity-age">等待資料</span></div>
+    <div id="groups"></div>
+    <div class="line"><span>固定取樣神經元 · 脈衝計數</span><small id="neural-note">等待推論</small></div>
+    <canvas id="raster" width="1120" height="288"></canvas>
+  </article>
+  <aside>
+    <article class="account"><small>策略帳本 · USDT 餘額</small><b id="cash">—</b></article>
+    <article class="decision">
+      <div class="line"><b id="side">WAIT</b><span id="phase">等待訊號</span></div>
+      <div class="line rates"><div>左 DNp20 <b id="left">— Hz</b></div><div>右 DNp20 <b id="right">— Hz</b></div></div>
+    </article>
+    <article class="reward"><h2 id="reward">等待刺激資料</h2><meter id="strength" min="0" max="1" value="0"></meter><small id="strength-label">—</small></article>
+  </aside>
+</section>
+<footer><span>BIGONE SPOT　／　PAXG + KAS</span><span>166,700 模擬神經元　·　本地 GPU　·　實驗紀錄</span><span id="cycle"></span></footer>
+</main>
+</body>
+</html>

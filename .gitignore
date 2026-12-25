@@ -1,0 +1,65 @@
+# Secrets, keys, certificates, and credentials
+*.pem
+*.key
+*.p12
+*.pfx
+*.jks
+*.keystore
+*private*key*
+identity.bin
+seed.txt
+.env
+.env.*
+mining-key*.json
+connector-key*
+settings.json
+app-home.json
+
+# Runtime state, trading ledgers, and datasets
+neural-trader/runs/
+neural-trader/data/
+*.jsonl
+*.log
+*.csv
+*.db
+*.sqlite
+*.npz
+*.feather
+*.parquet
+*.pt
+*.pth
+
+# Python & Node environments
+.venv/
+.tools/
+__pycache__/
+*.py[cod]
+node_modules/
+
+# Build outputs & binaries
+build/
+build-*/
+dist/
+dist-*/
+*.exe
+*.dll
+*.apk
+*.aab
+*.zip
+*.tar.gz
+*.gz
+
+# Android / Gradle local artifacts
+android-app/.gradle/
+android-app/.gradle-user-home/
+android-app/.android/
+android-app/build/
+android-app/app/build/
+android-app/local.properties
+android-app/analytics.settings
+
+# Backups & OS files
+backup-*/
+*.before-*
+.DS_Store
+Thumbs.db
