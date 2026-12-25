@@ -30,6 +30,8 @@ services:
       HUB_URL: http://beszel:8090
       PUBLIC_ORIGIN: https://monitor.example.com
       ADDITIONAL_ORIGINS: https://example.com:18443
+      # Companion TAK registration & admin portal from https://github.com/tayashot-tw/OpenTAKServer-Docker
+      REVIEW_ORIGIN: https://register.example.com
       CONTROL_LOG_DIR: /var/lib/taya-control-logs
       MONITOR_EMAIL: monitor@example.com
       ROUTER_TOKEN: ${ROUTER_TOKEN:?Required}

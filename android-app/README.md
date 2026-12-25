@@ -5,7 +5,7 @@ Native Android monitoring and remote control client for the TAYA NAS Gateway.
 ## Features
 - Native mining start/stop controls and live miner/GPU/schedule status.
 - PearlHash pool statistics, balance, and NAS UPS electricity estimate overview.
-- Direct entry to the neural trading dashboard (`/_taya/fly`) and end-to-end encrypted mobile credential broker (`/_taya/control`).
+- Direct entry to the neural trading dashboard (`/_taya/fly`), end-to-end encrypted mobile credential broker (`/_taya/control`), and companion TAK user registration/admin review portal (`/_taya/review/start` → [`tayashot-tw/OpenTAKServer-Docker`](https://github.com/tayashot-tw/OpenTAKServer-Docker) `/admin/monitor-sso`).
 - Strict origin allowlisting (`PortalOrigins.java`) and OpenTAKServer admin + MFA session authentication.
 
 ## Configuration Before Building

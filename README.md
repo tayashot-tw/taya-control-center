@@ -49,6 +49,19 @@
 
 ---
 
+## 關聯專案：OpenTAKServer for Synology DSM（TAK 註冊與管理員審核）
+
+本專案的登入驗證與 TAK 審核入口直接串聯姊妹專案 **[`tayashot-tw/OpenTAKServer-Docker`](https://github.com/tayashot-tw/OpenTAKServer-Docker)**（Synology DSM Container Manager 整合包，GPL-3.0）：
+
+- **OpenTAKServer 身分與 MFA 核心**：`nas-gateway` 透過 `OTS_URL` 呼叫 OpenTAKServer `/api/login`、`/api/tf-validate`、`/api/me`，確保僅 OpenTAKServer 管理員且完成二階段驗證（MFA）才可操作控制中心。
+- **TAK 使用者註冊與管理審核頁（`OpenTAKServer-Docker/register/`）**：提供使用者申請帳號／呼號／群組、進度查詢、ATAK 設定包下載，以及管理員審核佇列（`/admin`）。
+- **雙向 Monitor SSO 串接（無須重複輸入帳密／OTP）**：
+  - 在本專案 [`nas-gateway/compose.example.yaml`](nas-gateway/compose.example.yaml) 設定 `PUBLIC_ORIGIN=https://monitor.example.com` 與 `REVIEW_ORIGIN=https://register.example.com`。
+  - 在 [`OpenTAKServer-Docker`](https://github.com/tayashot-tw/OpenTAKServer-Docker) 的 `.env` 設定對應的 `MONITOR_GATEWAY_ORIGIN=https://monitor.example.com`。
+  - 監控 App／網頁即可經由 `/_taya/review/start` 核發 60 秒一次性 HTTPS POST 票證，直接單一登入至 TAK 管理審核頁（`/admin/monitor-sso`），且監控登出時同步撤銷審核授權。
+
+---
+
 ## 安全設計重點（Security Highlights）
 
 完整威脅模型與驗證清單請見 [`SECURITY.md`](SECURITY.md)：

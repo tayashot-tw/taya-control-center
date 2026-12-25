@@ -34,6 +34,7 @@ None of the following executables or upstream services are included in this repo
 | **WildRig NG** | <https://github.com/andru-kun/wildrig-ng> | Proprietary / Closed-Source | GPU miner launched by `windows-control-center`. Must be downloaded from official releases and verified via SHA-256 (`BundledHash`). Official developer fee is never bypassed or modified. |
 | **Beszel** | <https://github.com/henrygd/beszel> | MIT License | Lightweight host telemetry agent/hub integrated as an external process (`beszel-agent`) and Docker service (`compose.example.yaml`). |
 | **OpenTAKServer** | <https://github.com/brian7704/OpenTAKServer> | GPL-3.0 | External identity & MFA provider consumed over HTTP API (`/api/me`, `/api/tf-validate`) by `nas-gateway`. Not linked or bundled. |
+| **OpenTAKServer-Docker (DSM Companion)** | <https://github.com/tayashot-tw/OpenTAKServer-Docker> | GPL-3.0 | Companion Synology DSM Docker stack hosting OpenTAKServer and the TAK user registration / admin approval portal (`register/`), integrated with `nas-gateway` over HTTPS Monitor SSO (`REVIEW_ORIGIN` ↔ `MONITOR_GATEWAY_ORIGIN`). Maintained in its own GPL-3.0 repository and not bundled here. |
 | **OBS Studio** | <https://github.com/obsproject/obs-studio> | GPL-2.0 | Optional external broadcast tool viewing the de-identified local `broadcast.html` page. Not bundled. |
 
 ---
