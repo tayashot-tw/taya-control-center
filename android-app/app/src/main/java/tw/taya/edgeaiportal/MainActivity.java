@@ -114,7 +114,119 @@ public class MainActivity extends Activity {
   mainPanel.addView(button("神經交易／挖礦 Dashboard",this::showFly));
   mainPanel.addView(button("手機驗證中心",this::showControl));
   mainPanel.addView(button("ATAK 帳號審核",this::showReview));
+  mainPanel.addView(button("Colab／雲端研究設定",this::showColabConfig));
   cards=column();mainPanel.addView(cards,new LinearLayout.LayoutParams(-1,-2));card("筆電挖礦控制","正在讀取挖礦狀態…");
+ }
+ private void showColabConfig(){
+  if(!authenticated)return;final int expected=epoch;
+  network.execute(()->{try{
+   final JSONObject cfg=api("/_taya/colab/config",null,12000);
+   onUi(()->{if(epoch!=expected||!authenticated)return;openColabDialog(cfg);});
+  }catch(AuthExpired e){onUi(()->{if(epoch==expected)showLogin("登入已到期，請重新登入");});}
+   catch(Forbidden e){onUi(()->{if(epoch==expected)notice("管理 Colab 設定須完成 OpenTAKServer 二階段驗證");});}
+   catch(Exception e){onUi(()->{if(epoch==expected)notice("無法讀取 Colab 設定："+e.getMessage());});}});
+ }
+ private void openColabDialog(JSONObject cfg){
+  ScrollView scroll=new ScrollView(this);
+  LinearLayout panel=column();panel.setPadding(dp(20),dp(10),dp(20),dp(10));scroll.addView(panel);
+  final String curNb=cfg.optString("notebookUrl","");
+  final String curDrv=cfg.optString("driveFolder","");
+  JSONObject usage=cfg.optJSONObject("usage");
+  int callsToday=usage!=null?usage.optInt("callsToday",0):0;
+  int remCalls=usage!=null?usage.optInt("remainingDailyCalls",cfg.optInt("maxDailyAiCalls",20)):cfg.optInt("maxDailyAiCalls",20);
+  double remUsd=usage!=null?usage.optDouble("remainingMonthlyUsd",cfg.optDouble("maxMonthlyCreditUsd",8.0)):cfg.optDouble("maxMonthlyCreditUsd",8.0);
+  String modeText=(usage!=null&&"local_fallback".equals(usage.optString("mode","cloud")))
+   ?"本機備援中（雲端已停呼・零超額）":"雲端免費／Pro 額度內正常";
+  String status="目前模式："+modeText
+   +"\n今日剩餘雲端次數："+remCalls+" / "+cfg.optInt("maxDailyAiCalls",20)+" 次（今日已用 "+callsToday+" 次）"
+   +"\n本月剩餘安全額度：US$"+String.format(java.util.Locale.US,"%.2f",remUsd)+" / US$"+String.format(java.util.Locale.US,"%.2f",cfg.optDouble("maxMonthlyCreditUsd",8.0))+"（Pro 贈送 US$10/月）"
+   +"\nColab 計算單元：Google AI Pro 200 CU/月（無官方查詢 API，可點下方直連查看）"
+   +"\n目前模型："+cfg.optString("geminiModel","gemini-3.5-flash-lite")
+   +(cfg.isNull("updatedAt")?"":"\n上次更新："+cfg.optString("updatedAt","—"));
+  panel.addView(text(status,13));
+  LinearLayout quick=row();
+  weighted(quick,button("開啟 Colab",()->{
+   if(curNb.startsWith("https://")){try{startActivity(new Intent(Intent.ACTION_VIEW,Uri.parse(curNb)));}catch(Exception e){notice("找不到瀏覽器");}}
+   else notice("尚未設定 Colab Notebook 網址");
+  }));
+  weighted(quick,button("開啟 Drive",()->{
+   if(!curDrv.isEmpty()){
+    String u=curDrv.startsWith("https://")?curDrv:("https://drive.google.com/drive/folders/"+curDrv);
+    try{startActivity(new Intent(Intent.ACTION_VIEW,Uri.parse(u)));}catch(Exception e){notice("找不到瀏覽器");}
+   } else notice("尚未設定 Google Drive 研究資料夾");
+  }));
+  panel.addView(quick);
+  LinearLayout quotaLinks=row();
+  weighted(quotaLinks,button("查 AI Studio 額度",()->{
+   try{startActivity(new Intent(Intent.ACTION_VIEW,Uri.parse("https://aistudio.google.com/usage")));}catch(Exception e){notice("找不到瀏覽器");}
+  }));
+  weighted(quotaLinks,button("查雲端贈送點數",()->{
+   try{startActivity(new Intent(Intent.ACTION_VIEW,Uri.parse("https://console.cloud.google.com/billing")));}catch(Exception e){notice("找不到瀏覽器");}
+  }));
+  panel.addView(quotaLinks);
+  panel.addView(text("Colab Notebook 網址（https://colab.research.google.com/...）",13));
+  final EditText nbInput=new EditText(this);nbInput.setSingleLine(true);nbInput.setText(curNb);nbInput.setHint("https://colab.research.google.com/drive/...");
+  panel.addView(nbInput);
+  panel.addView(text("Google Drive 研究資料夾網址或 ID",13));
+  final EditText drvInput=new EditText(this);drvInput.setSingleLine(true);drvInput.setText(curDrv);drvInput.setHint("資料夾 ID 或 https://drive.google.com/drive/folders/...");
+  panel.addView(drvInput);
+  panel.addView(text("雲端運維摘要模型（零本機 VRAM）",13));
+  final String[] models=new String[]{"gemini-3.5-flash-lite","gemini-3.1-flash-lite","gemini-helium","gemini-4-neon"};
+  final Spinner modelSpin=new Spinner(this);
+  modelSpin.setAdapter(new ArrayAdapter<>(this,android.R.layout.simple_spinner_dropdown_item,models));
+  String curModel=cfg.optString("geminiModel","gemini-3.5-flash-lite");
+  for(int i=0;i<models.length;i++)if(models[i].equals(curModel)){modelSpin.setSelection(i);break;}
+  panel.addView(modelSpin);
+  panel.addView(text("每日雲端 AI 上限次數（0＝停用，上限 500）",13));
+  final EditText dailyInput=new EditText(this);dailyInput.setSingleLine(true);
+  dailyInput.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);
+  dailyInput.setText(String.valueOf(cfg.optInt("maxDailyAiCalls",20)));
+  panel.addView(dailyInput);
+  panel.addView(text("每月贈送額度上限（USD，最高 10.00）",13));
+  final EditText usdInput=new EditText(this);usdInput.setSingleLine(true);
+  usdInput.setInputType(android.text.InputType.TYPE_CLASS_NUMBER|android.text.InputType.TYPE_NUMBER_FLAG_DECIMAL);
+  usdInput.setText(String.valueOf(cfg.optDouble("maxMonthlyCreditUsd",8.0)));
+  panel.addView(usdInput);
+  final CheckBox stopBox=new CheckBox(this);
+  stopBox.setText("免費／Pro 贈送額度用完自動停止並回本機（不中斷程序、絕不超額付費）");
+  stopBox.setChecked(cfg.optBoolean("stopOnQuotaExhausted",true));
+  panel.addView(stopBox);
+  panel.addView(text("安全原則：Gemini API Key 僅存筆電本機使用者環境變數，不經由 NAS 或 App 傳輸。",12));
+  android.app.AlertDialog dialog=new android.app.AlertDialog.Builder(this)
+   .setTitle("Colab／雲端研究設定")
+   .setView(scroll)
+   .setNegativeButton("取消",null)
+   .setPositiveButton("儲存設定",null)
+   .show();
+  dialog.getButton(android.app.AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{
+   final String nb=nbInput.getText().toString().trim();
+   final String drv=drvInput.getText().toString().trim();
+   final String mdl=String.valueOf(modelSpin.getSelectedItem());
+   int daily;double usd;
+   try{daily=Integer.parseInt(dailyInput.getText().toString().trim());}catch(Exception e){dailyInput.setError("請輸入 0–500 整數");return;}
+   try{usd=Double.parseDouble(usdInput.getText().toString().trim());}catch(Exception e){usdInput.setError("請輸入 0–10.00 數值");return;}
+   if(daily<0||daily>500){dailyInput.setError("須介於 0–500");return;}
+   if(usd<0||usd>10.0){usdInput.setError("不可超過 10.00 USD 贈送額度");return;}
+   dialog.dismiss();
+   saveColabConfig(nb,drv,mdl,daily,usd,stopBox.isChecked());
+  });
+ }
+ private void saveColabConfig(String nb,String drv,String mdl,int daily,double usd,boolean stopOnQuota){
+  if(!authenticated)return;final int expected=epoch;
+  network.execute(()->{try{
+   JSONObject payload=new JSONObject()
+    .put("notebookUrl",nb)
+    .put("driveFolder",drv)
+    .put("geminiModel",mdl)
+    .put("maxDailyAiCalls",daily)
+    .put("maxMonthlyCreditUsd",usd)
+    .put("stopOnQuotaExhausted",stopOnQuota)
+    .put("fallbackLocalOnExhausted",true);
+   api("/_taya/colab/config",payload,15000);
+   onUi(()->{if(epoch==expected&&authenticated)notice("已儲存 Colab／雲端研究設定");});
+  }catch(AuthExpired e){onUi(()->{if(epoch==expected)showLogin("登入已到期，請重新登入");});}
+   catch(Forbidden e){onUi(()->{if(epoch==expected)notice("管理 Colab 設定須完成 OpenTAKServer 二階段驗證");});}
+   catch(Exception e){onUi(()->{if(epoch==expected)notice("儲存失敗："+e.getMessage());});}});
  }
  private void showSettings(){
   final int expected=epoch;

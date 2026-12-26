@@ -2,6 +2,8 @@ import {createFlyStore} from './fly-bridge.mjs';
 import {createLogStore,createCredentialBroker} from './control-services.mjs';
 import {configuredPoolAddress,createPoolStatus,poolAccountUrl} from './pearlhash.mjs';
 import {createUpsStatus} from './ups.mjs';
+import {createColabStore} from './colab.mjs';
+import { join } from 'node:path';
 import http from 'node:http';
 import { readFileSync } from 'node:fs';
 import { verifier } from './signed-connector.mjs';
@@ -37,6 +39,7 @@ async function currentPoolAddress(){
 const controlLogs=createLogStore(env.CONTROL_LOG_DIR);
 const credentialBroker=createCredentialBroker();
 const upsStatus=createUpsStatus(env.UPS_HOST || '192.0.2.20');
+const colabStore=createColabStore(env.COLAB_CONFIG_PATH || (env.CONTROL_LOG_DIR ? join(env.CONTROL_LOG_DIR, 'colab-settings.json') : ''));
 let checkSignature = null;
 try { checkSignature = verifier(env.EDGEAI_PUBLIC_KEY || readFileSync(new URL('./connector-key.public.pem',import.meta.url),'utf8')); } catch(e) { if(e.code !== 'ENOENT') throw e; }
 let router = null;
@@ -250,6 +253,22 @@ const server = http.createServer(async(req,res)=> {
       res.setHeader('Content-Type',file.endsWith('.js')?'text/javascript; charset=utf-8':file.endsWith('.css')?'text/css; charset=utf-8':'text/html; charset=utf-8');res.setHeader('Cache-Control','no-store');
       res.setHeader('Content-Security-Policy',"default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; frame-ancestors 'none'; form-action 'self'");
       return res.end(await readFile(new URL('./'+file,import.meta.url)));
+    }
+    if (path.startsWith('/_taya/colab/')) {
+      if (!session.mfaVerified) return send(res,403,{error:'管理 Colab／雲端研究設定須先完成 OpenTAKServer 二階段驗證，請重新登入'});
+      if (req.method === 'GET' && path === '/_taya/colab/config') {
+        try { return send(res,200,await colabStore.get()); }
+        catch { return send(res,500,{error:'無法讀取 Colab 雲端研究設定'}); }
+      }
+      if (req.method === 'POST' && path === '/_taya/colab/config') {
+        try {
+          const d = await body(req, 16384);
+          return send(res,200,await colabStore.save(d, session.username));
+        } catch (e) {
+          return send(res,400,{error:e.message || '無法儲存 Colab 雲端研究設定'});
+        }
+      }
+      return send(res,404,{error:'Unknown colab route'});
     }
     if (path.startsWith('/_taya/mining/')) {
       if (!session.mfaVerified) return send(res,403,{error:'挖礦監控與操作須先完成 OpenTAKServer 二階段驗證，請重新登入'});
