@@ -29,6 +29,9 @@ namespace Unified {
   public int MaxDailyAiCalls=20;
   public double MaxMonthlyCreditUsd=8.0;
   public bool StopOnQuotaExhausted=true;
+  public bool AutoExportEnabled=true;
+  public int AutoIntervalDays=3;
+  public bool AutoRunSummaryOnSchedule=true;
   public string Accelerator="T4 GPU";
   public string GeminiModel="gemini-3.5-flash-lite";
 
@@ -88,6 +91,8 @@ namespace Unified {
     throw new InvalidOperationException("每日雲端 AI 上限次數須介於 0 至 500 之間。");
    if(double.IsNaN(MaxMonthlyCreditUsd) || double.IsInfinity(MaxMonthlyCreditUsd) || MaxMonthlyCreditUsd<0 || MaxMonthlyCreditUsd>10.0)
     throw new InvalidOperationException("每月贈送額度上限須介於 0 至 10.00 USD（不超過 Google AI Pro 贈送額度）。");
+   if(AutoIntervalDays<1 || AutoIntervalDays>30)
+    throw new InvalidOperationException("自動離線研究間隔須介於 1 至 30 天之間（建議 3–7 天）。");
    if(!AllowedModels.Contains(GeminiModel))
     throw new InvalidOperationException("不支援的 Gemini 模型選擇。");
    if(!AllowedAccelerators.Contains(Accelerator))
@@ -109,6 +114,10 @@ namespace Unified {
    double budget=Data.Num(raw,"max_monthly_credit_usd",8.0);
    cfg.MaxMonthlyCreditUsd=budget>=0 && budget<=10.0?budget:8.0;
    cfg.StopOnQuotaExhausted=Convert.ToBoolean(Data.Get(raw,"stop_on_quota_exhausted",true));
+   cfg.AutoExportEnabled=Convert.ToBoolean(Data.Get(raw,"auto_export_enabled",true));
+   int days=(int)Math.Round(Data.Num(raw,"auto_interval_days",3));
+   cfg.AutoIntervalDays=days>=1 && days<=30?days:3;
+   cfg.AutoRunSummaryOnSchedule=Convert.ToBoolean(Data.Get(raw,"auto_run_summary_on_schedule",true));
    string acc=Data.Text(raw,"accelerator","T4 GPU");
    cfg.Accelerator=AllowedAccelerators.Contains(acc)?acc:"T4 GPU";
    string model=Data.Text(raw,"gemini_model","gemini-3.5-flash-lite");
@@ -128,6 +137,9 @@ namespace Unified {
     max_daily_ai_calls=MaxDailyAiCalls,
     max_monthly_credit_usd=MaxMonthlyCreditUsd,
     stop_on_quota_exhausted=StopOnQuotaExhausted,
+    auto_export_enabled=AutoExportEnabled,
+    auto_interval_days=AutoIntervalDays,
+    auto_run_summary_on_schedule=AutoRunSummaryOnSchedule,
     accelerator=Accelerator,
     gemini_model=GeminiModel
    });
@@ -257,6 +269,72 @@ namespace Unified {
    return Path.Combine(Data.Home,"runs","gemini-usage-guard.json");
   }
 
+  public static string ScheduleStatePath(){
+   return Path.Combine(Data.Home,"runs","colab-schedule-state.json");
+  }
+
+  public static ColabScheduleState ReadScheduleState(ColabSettings cfg,DateTime? nowUtc=null){
+   var c=cfg??ColabSettings.Load();
+   DateTime now=nowUtc??DateTime.UtcNow;
+   var raw=Data.Read(ScheduleStatePath());
+   DateTime? lastRun=null;
+   string lastStatus="尚未執行";
+   if(raw!=null){
+    string ts=Data.Text(raw,"last_run_utc","");
+    DateTime parsed;
+    if(!string.IsNullOrWhiteSpace(ts) && DateTime.TryParse(ts,System.Globalization.CultureInfo.InvariantCulture,System.Globalization.DateTimeStyles.AdjustToUniversal|System.Globalization.DateTimeStyles.AssumeUniversal,out parsed)){
+     lastRun=parsed.ToUniversalTime();
+    }
+    string st=Data.Text(raw,"last_status","");
+    if(!string.IsNullOrWhiteSpace(st))lastStatus=st;
+   }
+   DateTime? nextRun=null;
+   bool due=false;
+   if(c.AutoExportEnabled){
+    if(lastRun.HasValue){
+     nextRun=lastRun.Value.AddDays(c.AutoIntervalDays);
+     due=now>=nextRun.Value;
+    }else{
+     nextRun=now;
+     due=true;
+    }
+   }
+   return new ColabScheduleState{
+    Enabled=c.AutoExportEnabled,
+    IntervalDays=c.AutoIntervalDays,
+    RunSummary=c.AutoRunSummaryOnSchedule,
+    LastRunUtc=lastRun,
+    NextRunUtc=nextRun,
+    IsDue=due,
+    LastStatus=lastStatus
+   };
+  }
+
+  public static async Task<string> RunScheduledPipelineAsync(ColabSettings cfg){
+   cfg.Validate();
+   var sb=new StringBuilder();
+   string exportOut=await ExportDatasetAsync(cfg);
+   sb.AppendLine("[1/2] 去識別化資料集匯出與雙時態稽核完成：");
+   sb.AppendLine(exportOut);
+   string status="ok";
+   if(cfg.AutoRunSummaryOnSchedule){
+    string summary=await RunGeminiOpsSummaryAsync(cfg);
+    sb.AppendLine();
+    sb.AppendLine("[2/2] 零 VRAM 維運摘要完成：");
+    sb.AppendLine(summary);
+    if(summary.StartsWith("[本機備援模式]"))status="local_fallback";
+   }
+   DateTime now=DateTime.UtcNow;
+   Data.Save(ScheduleStatePath(),new{
+    schema=1,
+    last_run_utc=now.ToString("yyyy-MM-ddTHH:mm:ssZ"),
+    next_run_utc=now.AddDays(cfg.AutoIntervalDays).ToString("yyyy-MM-ddTHH:mm:ssZ"),
+    interval_days=cfg.AutoIntervalDays,
+    last_status=status
+   });
+   return sb.ToString().Trim();
+  }
+
   public static ColabQuotaSnapshot ReadQuotaSnapshot(ColabSettings cfg){
    var c=cfg??ColabSettings.Load();
    string todayUtc=DateTime.UtcNow.ToString("yyyy-MM-dd");
@@ -292,6 +370,8 @@ namespace Unified {
     }
    }catch{}
 
+   var sched=ReadScheduleState(c);
+
    return new ColabQuotaSnapshot{
     DateUtc=todayUtc,
     MonthUtc=monthUtc,
@@ -306,8 +386,27 @@ namespace Unified {
     Mode=mode,
     LastReason=lastReason,
     DatasetExists=dsExists,
-    DatasetSummary=dsSummary
+    DatasetSummary=dsSummary,
+    ScheduleSummary=sched.FormatLine()
    };
+  }
+ }
+
+ public sealed class ColabScheduleState {
+  public bool Enabled;
+  public int IntervalDays=3;
+  public bool RunSummary=true;
+  public DateTime? LastRunUtc;
+  public DateTime? NextRunUtc;
+  public bool IsDue;
+  public string LastStatus="尚未執行";
+
+  public string FormatLine(){
+   if(!Enabled)return "自動排程：已停用（手動執行）";
+   string lastStr=LastRunUtc.HasValue?LastRunUtc.Value.ToLocalTime().ToString("MM/dd HH:mm"):"尚未執行";
+   string nextStr=NextRunUtc.HasValue?NextRunUtc.Value.ToLocalTime().ToString("MM/dd HH:mm"):"即將執行";
+   return string.Format("自動離線研究：每 {0} 天一次（上次 {1}〔{2}〕｜下次 {3}；不覆寫實盤參數）",
+    IntervalDays,lastStr,LastStatus,nextStr);
   }
  }
 
@@ -326,6 +425,7 @@ namespace Unified {
   public string LastReason="";
   public bool DatasetExists;
   public string DatasetSummary="";
+  public string ScheduleSummary="";
 
   public string FormatDetailedSummary(){
    string modeDesc=Mode=="cloud"
@@ -338,7 +438,8 @@ namespace Unified {
     "【雲端／Google AI Pro 額度狀態】 "+modeDesc+"\n"+
     string.Format("今日剩餘 AI 呼叫：{0} / {1} 次（已用 {2} 次，UTC {3}）　｜　本月剩餘額度上限：US$ {4:0.00} / {5:0.00}（估計已用 US$ {6:0.0000}）",
      RemainingDailyCalls,MaxDailyCalls,CallsToday,DateUtc,RemainingMonthlyUsd,MaxMonthlyCreditUsd,EstimatedMonthUsd)+"\n"+
-    "去識別化資料集："+DatasetSummary+"　｜　Gemini Key："+(HasApiKey?"已於本機環境變數就緒":"未設定")+reasonNote;
+    "去識別化資料集："+DatasetSummary+"　｜　Gemini Key："+(HasApiKey?"已於本機環境變數就緒":"未設定")+reasonNote+"\n"+
+    ScheduleSummary;
   }
 
   public string FormatOverviewLine(){

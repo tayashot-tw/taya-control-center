@@ -56,7 +56,18 @@ namespace Unified {static class NativeTests {
   Data.Save(ColabRunner.GuardPath(),new{date_utc=todayUtc,calls_today=15,month_utc=monthUtc,estimated_month_usd=0.01,halted_for_quota=true,last_reason="429"});
   var snapFull=ColabRunner.ReadQuotaSnapshot(ok);
   Assert(snapFull.RemainingDailyCalls==0 && snapFull.Mode=="local_fallback","exhausted quota switches to local_fallback");
-  Console.WriteLine("PASS: colab settings validation, URL allowlist, quota snapshot, and no-secret persistence");
+  bool badDays=false;
+  try{new ColabSettings{DatasetExportPath=ok.DatasetExportPath,AutoIntervalDays=0}.Validate();}catch{badDays=true;}
+  Assert(badDays,"interval_days < 1 rejected");
+  ok.AutoExportEnabled=true;ok.AutoIntervalDays=3;ok.Save();
+  var loadedSched=ColabSettings.Load();
+  Assert(loadedSched.AutoExportEnabled && loadedSched.AutoIntervalDays==3,"schedule settings round-trip");
+  DateTime refNow=DateTime.UtcNow;
+  Data.Save(ColabRunner.ScheduleStatePath(),new{last_run_utc=refNow.AddDays(-2).ToString("yyyy-MM-ddTHH:mm:ssZ"),last_status="ok"});
+  Assert(!ColabRunner.ReadScheduleState(loadedSched,refNow).IsDue,"2 days elapsed should not trigger 3-day schedule");
+  Data.Save(ColabRunner.ScheduleStatePath(),new{last_run_utc=refNow.AddDays(-3).AddMinutes(-1).ToString("yyyy-MM-ddTHH:mm:ssZ"),last_status="ok"});
+  Assert(ColabRunner.ReadScheduleState(loadedSched,refNow).IsDue,"3+ days elapsed should trigger 3-day schedule");
+  Console.WriteLine("PASS: colab settings validation, URL allowlist, quota snapshot, 3-day schedule, and no-secret persistence");
  }
  static string Hash(string path){using(var input=File.OpenRead(path))using(var sha=SHA256.Create())return BitConverter.ToString(sha.ComputeHash(input)).Replace("-","").ToLowerInvariant();}
  [STAThread]static void Main(){Audit.Preview=true;CheckApiFeedback();Console.WriteLine("PASS: verification errors and quote health");TayaMining.Tests.Run();string temp=Path.Combine(Path.GetTempPath(),"taya-native-test-"+Guid.NewGuid().ToString("N"));Directory.CreateDirectory(temp);Data.Home=temp;CheckColabSettings(temp);MinerRuntime.Folder=Path.Combine(temp,"miners");Directory.CreateDirectory(MinerRuntime.Folder);string exe=Path.Combine(MinerRuntime.Folder,"wildrig.exe");File.WriteAllText(exe,"offline fixture");string manifest=Path.Combine(MinerRuntime.Folder,"active-miner.json");Data.Save(manifest,new{version="1.0.12",exe=exe,sha256=Hash(exe),previous=new{version="1.0.11",bundled=true}});string hash,version;Assert(MinerRuntime.Resolve("bundled.exe",out hash,out version)==exe,"candidate resolve");Assert(version=="1.0.12","candidate version");Assert(MinerRuntime.Rollback(),"rollback exists");Assert(MinerRuntime.Resolve("bundled.exe",out hash,out version)=="bundled.exe","bundled rollback");Assert(File.Exists(Path.Combine(MinerRuntime.Folder,"quarantined-versions.json")),"failed version quarantined");Data.Save(manifest,new{version="1.0.12",exe=exe,sha256=new string('0',64)});bool refused=false;try{MinerRuntime.Resolve("bundled.exe",out hash,out version);}catch{refused=true;}Assert(refused,"changed candidate refused");Data.Save(manifest,new{version="1.0.12",exe=Path.Combine(temp,"outside.exe"),sha256=new string('0',64)});refused=false;try{MinerRuntime.Resolve("bundled.exe",out hash,out version);}catch{refused=true;}Assert(refused,"outside executable refused");Console.WriteLine("PASS: native miner resolution, rollback, quarantine and hash/path protection. No miner started.");Directory.Delete(temp,true);}
