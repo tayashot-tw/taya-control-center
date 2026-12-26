@@ -244,5 +244,107 @@ namespace Unified {
     :"https://drive.google.com/drive/folders/"+cfg.DriveFolder;
    Process.Start(new ProcessStartInfo(url){UseShellExecute=true});
   }
+
+  public static void OpenAiStudioUsage(){
+   Process.Start(new ProcessStartInfo("https://aistudio.google.com/usage"){UseShellExecute=true});
+  }
+
+  public static void OpenCloudBilling(){
+   Process.Start(new ProcessStartInfo("https://console.cloud.google.com/billing"){UseShellExecute=true});
+  }
+
+  public static string GuardPath(){
+   return Path.Combine(Data.Home,"runs","gemini-usage-guard.json");
+  }
+
+  public static ColabQuotaSnapshot ReadQuotaSnapshot(ColabSettings cfg){
+   var c=cfg??ColabSettings.Load();
+   string todayUtc=DateTime.UtcNow.ToString("yyyy-MM-dd");
+   string monthUtc=DateTime.UtcNow.ToString("yyyy-MM");
+   var raw=Data.Read(GuardPath());
+   int callsToday=0;
+   double estMonthUsd=0.0;
+   bool halted=false;
+   string lastReason="";
+   if(raw!=null){
+    if(string.Equals(Data.Text(raw,"date_utc",""),todayUtc,StringComparison.Ordinal)){
+     callsToday=Math.Max(0,(int)Math.Round(Data.Num(raw,"calls_today",0)));
+     halted=Convert.ToBoolean(Data.Get(raw,"halted_for_quota",false));
+     lastReason=Data.Text(raw,"last_reason","");
+    }
+    if(string.Equals(Data.Text(raw,"month_utc",""),monthUtc,StringComparison.Ordinal)){
+     estMonthUsd=Math.Max(0.0,Data.Num(raw,"estimated_month_usd",0.0));
+    }
+   }
+   int remainingCalls=Math.Max(0,c.MaxDailyAiCalls-callsToday);
+   double remainingUsd=Math.Max(0.0,Math.Round(c.MaxMonthlyCreditUsd-estMonthUsd,4));
+   bool hasKey=HasGeminiKey();
+   bool exhausted=halted || c.MaxDailyAiCalls<=0 || remainingCalls<=0 || remainingUsd<=0.0 || !hasKey;
+   string mode=exhausted?"local_fallback":"cloud";
+
+   bool dsExists=false;
+   string dsSummary="尚未匯出本機 CSV";
+   try{
+    if(!string.IsNullOrWhiteSpace(c.DatasetExportPath) && File.Exists(c.DatasetExportPath)){
+     var fi=new FileInfo(c.DatasetExportPath);
+     dsExists=true;
+     dsSummary=string.Format("{0:0.00} MB（更新 {1:MM/dd HH:mm}）",fi.Length/1048576.0,fi.LastWriteTime);
+    }
+   }catch{}
+
+   return new ColabQuotaSnapshot{
+    DateUtc=todayUtc,
+    MonthUtc=monthUtc,
+    CallsToday=callsToday,
+    MaxDailyCalls=c.MaxDailyAiCalls,
+    RemainingDailyCalls=remainingCalls,
+    EstimatedMonthUsd=Math.Round(estMonthUsd,4),
+    MaxMonthlyCreditUsd=Math.Round(c.MaxMonthlyCreditUsd,2),
+    RemainingMonthlyUsd=Math.Round(remainingUsd,4),
+    HaltedForQuota=halted,
+    HasApiKey=hasKey,
+    Mode=mode,
+    LastReason=lastReason,
+    DatasetExists=dsExists,
+    DatasetSummary=dsSummary
+   };
+  }
+ }
+
+ public sealed class ColabQuotaSnapshot {
+  public string DateUtc="";
+  public string MonthUtc="";
+  public int CallsToday;
+  public int MaxDailyCalls;
+  public int RemainingDailyCalls;
+  public double EstimatedMonthUsd;
+  public double MaxMonthlyCreditUsd;
+  public double RemainingMonthlyUsd;
+  public bool HaltedForQuota;
+  public bool HasApiKey;
+  public string Mode="cloud";
+  public string LastReason="";
+  public bool DatasetExists;
+  public string DatasetSummary="";
+
+  public string FormatDetailedSummary(){
+   string modeDesc=Mode=="cloud"
+    ?"雲端免費／AI Pro 額度運作中（0 MB 本機 VRAM）"
+    :(!HasApiKey
+      ?"本機備援模式（尚未設定 GEMINI_API_KEY，零雲端費用）"
+      :"本機備援模式（免費／AI Pro 額度已達上限並鎖定，零額外付費、核心程序不中斷）");
+   string reasonNote=string.IsNullOrWhiteSpace(LastReason)?"":"　最近紀錄："+LastReason;
+   return
+    "【雲端／Google AI Pro 額度狀態】 "+modeDesc+"\n"+
+    string.Format("今日剩餘 AI 呼叫：{0} / {1} 次（已用 {2} 次，UTC {3}）　｜　本月剩餘額度上限：US$ {4:0.00} / {5:0.00}（估計已用 US$ {6:0.0000}）",
+     RemainingDailyCalls,MaxDailyCalls,CallsToday,DateUtc,RemainingMonthlyUsd,MaxMonthlyCreditUsd,EstimatedMonthUsd)+"\n"+
+    "去識別化資料集："+DatasetSummary+"　｜　Gemini Key："+(HasApiKey?"已於本機環境變數就緒":"未設定")+reasonNote;
+  }
+
+  public string FormatOverviewLine(){
+   string shortMode=Mode=="cloud"?"雲端免費額度運作中":"本機備援（零額外付費）";
+   return string.Format("雲端 AI／Colab：{0}（今日剩餘 {1}/{2} 次｜本月剩餘上限 US$ {3:0.00}）",
+    shortMode,RemainingDailyCalls,MaxDailyCalls,RemainingMonthlyUsd);
+  }
  }
 }

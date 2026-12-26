@@ -48,7 +48,15 @@ namespace Unified {static class NativeTests {
   bool badExt=false;
   try{new ColabSettings{DatasetExportPath=Path.Combine(temp,"bad.exe")}.Validate();}catch{badExt=true;}
   Assert(badExt,"non-csv export path rejected");
-  Console.WriteLine("PASS: colab settings validation, URL allowlist, and no-secret persistence");
+  string todayUtc=DateTime.UtcNow.ToString("yyyy-MM-dd");
+  string monthUtc=DateTime.UtcNow.ToString("yyyy-MM");
+  Data.Save(ColabRunner.GuardPath(),new{date_utc=todayUtc,calls_today=4,month_utc=monthUtc,estimated_month_usd=0.002,halted_for_quota=false,last_reason="ok"});
+  var snap=ColabRunner.ReadQuotaSnapshot(ok);
+  Assert(snap.CallsToday==4 && snap.RemainingDailyCalls==11 && snap.RemainingMonthlyUsd<=8.0 && snap.RemainingMonthlyUsd>7.99,"quota snapshot remaining counts");
+  Data.Save(ColabRunner.GuardPath(),new{date_utc=todayUtc,calls_today=15,month_utc=monthUtc,estimated_month_usd=0.01,halted_for_quota=true,last_reason="429"});
+  var snapFull=ColabRunner.ReadQuotaSnapshot(ok);
+  Assert(snapFull.RemainingDailyCalls==0 && snapFull.Mode=="local_fallback","exhausted quota switches to local_fallback");
+  Console.WriteLine("PASS: colab settings validation, URL allowlist, quota snapshot, and no-secret persistence");
  }
  static string Hash(string path){using(var input=File.OpenRead(path))using(var sha=SHA256.Create())return BitConverter.ToString(sha.ComputeHash(input)).Replace("-","").ToLowerInvariant();}
  [STAThread]static void Main(){Audit.Preview=true;CheckApiFeedback();Console.WriteLine("PASS: verification errors and quote health");TayaMining.Tests.Run();string temp=Path.Combine(Path.GetTempPath(),"taya-native-test-"+Guid.NewGuid().ToString("N"));Directory.CreateDirectory(temp);Data.Home=temp;CheckColabSettings(temp);MinerRuntime.Folder=Path.Combine(temp,"miners");Directory.CreateDirectory(MinerRuntime.Folder);string exe=Path.Combine(MinerRuntime.Folder,"wildrig.exe");File.WriteAllText(exe,"offline fixture");string manifest=Path.Combine(MinerRuntime.Folder,"active-miner.json");Data.Save(manifest,new{version="1.0.12",exe=exe,sha256=Hash(exe),previous=new{version="1.0.11",bundled=true}});string hash,version;Assert(MinerRuntime.Resolve("bundled.exe",out hash,out version)==exe,"candidate resolve");Assert(version=="1.0.12","candidate version");Assert(MinerRuntime.Rollback(),"rollback exists");Assert(MinerRuntime.Resolve("bundled.exe",out hash,out version)=="bundled.exe","bundled rollback");Assert(File.Exists(Path.Combine(MinerRuntime.Folder,"quarantined-versions.json")),"failed version quarantined");Data.Save(manifest,new{version="1.0.12",exe=exe,sha256=new string('0',64)});bool refused=false;try{MinerRuntime.Resolve("bundled.exe",out hash,out version);}catch{refused=true;}Assert(refused,"changed candidate refused");Data.Save(manifest,new{version="1.0.12",exe=Path.Combine(temp,"outside.exe"),sha256=new string('0',64)});refused=false;try{MinerRuntime.Resolve("bundled.exe",out hash,out version);}catch{refused=true;}Assert(refused,"outside executable refused");Console.WriteLine("PASS: native miner resolution, rollback, quarantine and hash/path protection. No miner started.");Directory.Delete(temp,true);}

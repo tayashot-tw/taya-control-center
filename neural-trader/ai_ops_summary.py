@@ -133,16 +133,40 @@ def _today_utc() -> str:
     return datetime.now(timezone.utc).strftime('%Y-%m-%d')
 
 
+def _month_utc() -> str:
+    return datetime.now(timezone.utc).strftime('%Y-%m')
+
+
+def _estimated_call_usd(model: str) -> float:
+    return 0.0005 if 'flash-lite' in model else 0.002
+
+
 def _load_guard(guard_path: Path) -> dict[str, Any]:
     today = _today_utc()
+    month = _month_utc()
+    est_month = 0.0
     if guard_path.exists():
         try:
             data = json.loads(guard_path.read_text(encoding='utf-8'))
-            if isinstance(data, dict) and data.get('date_utc') == today:
-                return data
+            if isinstance(data, dict):
+                if data.get('month_utc') == month:
+                    est_month = max(0.0, float(data.get('estimated_month_usd') or 0.0))
+                if data.get('date_utc') == today:
+                    data.setdefault('month_utc', month)
+                    data.setdefault('estimated_month_usd', round(est_month, 6))
+                    data.setdefault('mode', 'local_fallback' if data.get('halted_for_quota') else 'cloud')
+                    return data
         except Exception:
             pass
-    return {'date_utc': today, 'calls_today': 0, 'halted_for_quota': False, 'last_reason': ''}
+    return {
+        'date_utc': today,
+        'calls_today': 0,
+        'month_utc': month,
+        'estimated_month_usd': round(est_month, 6),
+        'halted_for_quota': False,
+        'mode': 'cloud',
+        'last_reason': '',
+    }
 
 
 def _save_guard(guard_path: Path, data: dict[str, Any]) -> None:
@@ -266,6 +290,7 @@ def generate_summary(
         if guard_path is not None and state is not None:
             if any(marker in msg.upper() for marker in QUOTA_ERROR_MARKERS):
                 state['halted_for_quota'] = True
+                state['mode'] = 'local_fallback'
                 state['last_reason'] = msg[:160]
                 _save_guard(guard_path, state)
                 if fallback_local:
@@ -279,6 +304,12 @@ def generate_summary(
 
     if guard_path is not None and state is not None:
         state['calls_today'] = int(state.get('calls_today', 0)) + 1
+        state['month_utc'] = _month_utc()
+        state['estimated_month_usd'] = round(
+            float(state.get('estimated_month_usd') or 0.0) + _estimated_call_usd(model),
+            6,
+        )
+        state['mode'] = 'cloud'
         state['last_reason'] = 'ok'
         _save_guard(guard_path, state)
     return interaction.output_text or ''

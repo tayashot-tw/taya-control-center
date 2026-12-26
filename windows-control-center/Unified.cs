@@ -96,6 +96,7 @@ namespace Unified {
   readonly NumericUpDown colabMaxRows=new NumericUpDown{Minimum=500,Maximum=100000,Increment=1000,Value=25000,Width=160},colabDailyCalls=new NumericUpDown{Minimum=0,Maximum=500,Increment=1,Value=20,Width=120},colabMonthlyUsd=new NumericUpDown{Minimum=0,Maximum=10,DecimalPlaces=2,Increment=0.5M,Value=8.00M,Width=120};
   readonly CheckBox colabStopOnQuota=new CheckBox{Text="免費／Google AI Pro 贈送額度用完自動停止（絕不超額付費）",Checked=true,AutoSize=true};
   readonly ComboBox colabAccelerator=new ComboBox{DropDownStyle=ComboBoxStyle.DropDownList,Width=180},colabGeminiModel=new ComboBox{DropDownStyle=ComboBoxStyle.DropDownList,Width=240};
+  readonly Label colabQuotaSummary=new Label{AutoSize=true,MaximumSize=new Size(960,0),BackColor=Color.FromArgb(236,245,255),Padding=new Padding(10),BorderStyle=BorderStyle.FixedSingle};
   readonly Label colabKeyState=new Label{AutoSize=true,MaximumSize=new Size(960,0)},colabStatus=new Label{AutoSize=true,MaximumSize=new Size(960,0)};
   readonly TextBox colabOutput=new TextBox{Multiline=true,ReadOnly=true,ScrollBars=ScrollBars.Both,Width=960,Height=220,WordWrap=true};
   readonly NotifyIcon notify=new NotifyIcon();
@@ -287,9 +288,23 @@ namespace Unified {
   void CapitalTab(){var p=Page("策略資金／追加");Add(p,allocationInfo);allocationInfo.Text=AllocationSummary();capitalPaxg.DecimalPlaces=8;capitalUsdt.DecimalPlaces=8;capitalPaxg.Maximum=decimal.MaxValue;capitalUsdt.Maximum=decimal.MaxValue;Add(p,Label("首次只承接舊策略帳本 USDT。手動賣幣所得可於驗證後查看未分配金額，只登記要追加的部分。PEARL 達最低單額自動換成 USDT，按實收追加。"));Add(p,Label("請先停止實盤並核對掛單，再完成入金與登記。手動登記只填額外新增 PAXG 或 USDT。追加不計為獲利或獎勵；需重新驗證 API，並由你啟動後核對套用。"));Field(p,"本次新增 PAXG",capitalPaxg);Field(p,"本次新增 USDT",capitalUsdt);Add(p,Button("登記資金（未送單）",async()=>{if(preview||operating)return;try{var result=await Http("/api/capital",new{PAXG=capitalPaxg.Value.ToString(System.Globalization.CultureInfo.InvariantCulture),USDT=capitalUsdt.Value.ToString(System.Globalization.CultureInfo.InvariantCulture)});InvalidateApi();allocationInfo.Text=AllocationSummary();apiStatus.Text=Data.Text(result,"message");MessageBox.Show(apiStatus.Text+"\n"+allocationInfo.Text,"策略資金");}catch(Exception ex){MessageBox.Show(ex.Message,"資金登記未完成");}}));Add(p,Button("取消待核對登記",async()=>{if(preview)return;try{var result=await Http("/api/capital",new{cancel=true});InvalidateApi();allocationInfo.Text=AllocationSummary();MessageBox.Show(Data.Text(result,"message"),"策略資金");}catch(Exception ex){MessageBox.Show(ex.Message,"資金登記未完成");}}));}
   void PolicyTab(){var p=Page("停止條件");Add(p,Label("數值 0 表示停用該項；設定儲存後於下一次安全檢查套用。"));drawdown.Maximum=100;Field(p,"淨獲利目標（USDT）",profit);Field(p,"最大淨虧損（USDT）",loss);Field(p,"最大回撤（%），相對運行期間最高淨值",drawdown);Field(p,"最長運行時間（分鐘，含斷線等待）",minutes);profitAction.Items.AddRange(new object[]{"嘗試賣為 USDT，再停止","保留資產，停止"});lossAction.Items.AddRange(new object[]{"保留資產，停止","嘗試賣為 USDT，再停止"});profitAction.SelectedIndex=0;lossAction.SelectedIndex=0;Field(p,"獲利觸發後",profitAction);Field(p,"虧損／回撤／時間觸發後",lossAction);Add(p,minimum);Add(p,Button("由手機設定停止條件",async()=>await MobileRequest("stop_policy",new{policy=Data.Read(Path.Combine(Data.Home,"runs","stop-policy.json"))})));var policy=Data.Read(Path.Combine(Data.Home,"runs","stop-policy.json"));if(policy!=null){profit.Value=(decimal)Data.Num(policy,"profit_target_usdt",1000);loss.Value=(decimal)Data.Num(policy,"max_loss_usdt");drawdown.Value=(decimal)Data.Num(policy,"max_drawdown_pct");minutes.Value=(decimal)Data.Num(policy,"max_runtime_minutes");minimum.Checked=Convert.ToBoolean(Data.Get(policy,"below_minimum",true));profitAction.SelectedIndex=Data.Text(policy,"profit_action")=="hold_assets"?1:0;lossAction.SelectedIndex=Data.Text(policy,"loss_action")=="sell_to_usdt"?1:0;}
    Add(p,Button("儲存停止條件",()=>{if(preview)return;var settings=new{profit_target_usdt=profit.Value.ToString(System.Globalization.CultureInfo.InvariantCulture),max_loss_usdt=loss.Value.ToString(System.Globalization.CultureInfo.InvariantCulture),max_drawdown_pct=drawdown.Value.ToString(System.Globalization.CultureInfo.InvariantCulture),max_runtime_minutes=minutes.Value.ToString(System.Globalization.CultureInfo.InvariantCulture),below_minimum=minimum.Checked,profit_action=profitAction.SelectedIndex==0?"sell_to_usdt":"hold_assets",loss_action=lossAction.SelectedIndex==0?"hold_assets":"sell_to_usdt"};Data.Save(Path.Combine(Data.Home,"runs","stop-policy.json"),settings);Audit.Event("neural","configured","stop_policy_saved");MessageBox.Show("停止條件已儲存，於下一次檢查套用。","TAYA");}));Add(p,Label("雙幣餘額歸零、帳本／金鑰不符、未知委託、TLS 驗證失敗等保護必須保留。平倉是有次數上限的嘗試，不能保證成交。"));}
+  void RefreshColabQuota(ColabSettings cfg=null){
+   try{
+    var snap=ColabRunner.ReadQuotaSnapshot(cfg??ColabSettings.Load());
+    colabQuotaSummary.Text=snap.FormatDetailedSummary();
+    colabQuotaSummary.ForeColor=snap.Mode=="cloud"?Color.FromArgb(14,92,48):Color.FromArgb(160,64,0);
+    colabKeyState.Text="Gemini API Key 狀態："+(snap.HasApiKey?"已設定於本機使用者環境變數（未寫入設定檔）":"尚未設定（需填入並儲存後方可執行雲端 AI 摘要）");
+   }catch{}
+  }
   void ColabTab(){
    var p=Page("Colab／雲端研究");
    Add(p,Label("將重運算（果蠅讀出層訓練、R12/R13 多行情風控網格搜尋）卸載至 Google Colab GPU，並以零 VRAM 雲端 Gemini API 產出運維摘要。"));
+   Add(p,colabQuotaSummary);
+   var quotaRow=new FlowLayoutPanel{AutoSize=true};
+   quotaRow.Controls.Add(Button("重新整理額度",()=>RefreshColabQuota()));
+   quotaRow.Controls.Add(Button("查看 AI Studio 官方用量",()=>{try{ColabRunner.OpenAiStudioUsage();}catch(Exception ex){MessageBox.Show(ex.Message,"無法開啟網頁");}}));
+   quotaRow.Controls.Add(Button("查看 Google Cloud 帳單",()=>{try{ColabRunner.OpenCloudBilling();}catch(Exception ex){MessageBox.Show(ex.Message,"無法開啟網頁");}}));
+   Add(p,quotaRow);
    colabAccelerator.Items.AddRange(ColabSettings.AllowedAccelerators);
    colabGeminiModel.Items.AddRange(ColabSettings.AllowedModels);
    var cfg=ColabSettings.Load();
@@ -312,8 +327,7 @@ namespace Unified {
    Field(p,"每月贈送額度安全上限（USD，最高 10.00）",colabMonthlyUsd);
    Add(p,colabStopOnQuota);
    Field(p,"Gemini API Key（只存本機使用者環境變數，留空不覆寫、不寫入 JSON）",colabGeminiKey);
-   Action refreshKeyState=()=>{colabKeyState.Text="Gemini API Key 狀態："+(ColabRunner.HasGeminiKey()?"已設定於本機使用者環境變數（未寫入設定檔）":"尚未設定（需填入並儲存後方可執行雲端 AI 摘要）");};
-   refreshKeyState();
+   RefreshColabQuota(cfg);
    Add(p,colabKeyState);
    Func<ColabSettings> currentCfg=()=>new ColabSettings{
     NotebookUrl=colabNotebookUrl.Text,
@@ -336,7 +350,7 @@ namespace Unified {
       ColabRunner.SaveUserGeminiKey(colabGeminiKey.Text);
       colabGeminiKey.Text="";
      }
-     refreshKeyState();
+     RefreshColabQuota(next);
      colabStatus.Text="設定已儲存至 "+ColabSettings.SettingsPath();
      Audit.Event("colab","configured","colab_settings_saved");
     }catch(Exception ex){
@@ -347,7 +361,7 @@ namespace Unified {
     if(preview)return;
     ColabRunner.ClearUserGeminiKey();
     colabGeminiKey.Text="";
-    refreshKeyState();
+    RefreshColabQuota(currentCfg());
     colabStatus.Text="已從本機使用者環境變數移除 GEMINI_API_KEY。";
     Audit.Event("colab","configured","gemini_key_cleared");
    }));
@@ -361,6 +375,7 @@ namespace Unified {
      colabStatus.Text="正在匯出並執行雙時態防洩漏稽核…";
      string outText=await ColabRunner.ExportDatasetAsync(next);
      colabOutput.Text=outText;
+     RefreshColabQuota(next);
      colabStatus.Text="去識別化資料集匯出完成（零餘額、零金鑰、零委託 ID）。";
      Audit.Event("colab","exported","dataset_exported");
     }catch(Exception ex){
@@ -383,9 +398,11 @@ namespace Unified {
      colabStatus.Text="正在透過雲端 "+next.GeminiModel+" 產生運維摘要…";
      string summary=await ColabRunner.RunGeminiOpsSummaryAsync(next);
      colabOutput.Text=summary;
-     colabStatus.Text="雲端 AI 摘要完成（0 MB 本機 VRAM）。";
+     RefreshColabQuota(next);
+     colabStatus.Text=summary.StartsWith("[本機備援模式]")?"額度已達上限，已自動切換本機備援摘要（零額外付費）。":"雲端 AI 摘要完成（0 MB 本機 VRAM）。";
      Audit.Event("colab","verified","gemini_summary_ok");
     }catch(Exception ex){
+     RefreshColabQuota(currentCfg());
      colabStatus.Text="雲端 AI 摘要失敗："+ex.Message;
     }
    }));
@@ -585,7 +602,7 @@ namespace Unified {
      UpdatePending(data);
      RefreshStrategy();
      if(Data.Num(data,"api_version")==ExpectedApiVersion&&!operating)verify.Enabled=true;
-     var runtime=Data.Get(data,"runtime");string phase=Data.Text(runtime,"phase","stopped");Audit.Status("neural",phase);Audit.Status("dashboard","running");var state=Data.Get(data,"state");overview.Text="神經元："+phase+"（"+Data.Text(state,"decision_interval_seconds","20")+" 秒決策）\n挖礦："+(legacyMiningGuard?"舊控制器運行中（等待接管）":mining.UnifiedState)+"\n設備採集："+(legacyBridgeGuard?"舊控制器運行中（等待接管）":bridge.UnifiedState);neural.UpdateData(data);neuralText.Text="程序："+phase+"　"+Data.Text(runtime,"detail","")+"\n帳本："+Data.Text(Data.Get(state,"positions"),"PAXG")+" PAXG / "+Data.Text(Data.Get(state,"positions"),"KAS")+" KAS / "+Data.Text(state,"cash")+" USDT　估計損益："+Data.Text(state,"estimated_pnl")+" USDT\n雙幣決策"+MarketRows(state);
+     var runtime=Data.Get(data,"runtime");string phase=Data.Text(runtime,"phase","stopped");Audit.Status("neural",phase);Audit.Status("dashboard","running");var state=Data.Get(data,"state");overview.Text="神經元："+phase+"（"+Data.Text(state,"decision_interval_seconds","20")+" 秒決策）\n挖礦："+(legacyMiningGuard?"舊控制器運行中（等待接管）":mining.UnifiedState)+"\n設備採集："+(legacyBridgeGuard?"舊控制器運行中（等待接管）":bridge.UnifiedState)+"\n"+ColabRunner.ReadQuotaSnapshot(ColabSettings.Load()).FormatOverviewLine();neural.UpdateData(data);neuralText.Text="程序："+phase+"　"+Data.Text(runtime,"detail","")+"\n帳本："+Data.Text(Data.Get(state,"positions"),"PAXG")+" PAXG / "+Data.Text(Data.Get(state,"positions"),"KAS")+" KAS / "+Data.Text(state,"cash")+" USDT　估計損益："+Data.Text(state,"estimated_pnl")+" USDT\n雙幣決策"+MarketRows(state);
     }catch{
      Audit.Status("dashboard","offline");
      UpdatePending(null);
@@ -595,7 +612,7 @@ namespace Unified {
     }
     var ssh=Data.Read(Path.Combine(Data.Home,"runs","ssh-status.json"));if(ssh==null)Audit.Status("ssh","verification_required");if(ssh!=null){sshStatus.Text="SSH："+Data.Text(ssh,"phase")+"　最近檔案："+Data.Text(ssh,"last_file");Audit.Status("ssh",Data.Text(ssh,"phase"));}
     var backup=Data.Read(Path.Combine(Data.Home,"runs","backup-status.json"));string backupPhase=Data.Text(backup,"phase","waiting");if(backup!=null&&DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()-Data.Num(backup,"at")>30000)backupPhase="stale";backupStatus.Text="本地："+Audit.DirectoryPath+"\nNAS 備份："+backupPhase+"　待傳："+Data.Text(backup,"pending","—");Audit.Status("nas_backup",backupPhase);
-    if(!preview&&DateTime.UtcNow>=nextMobile){nextMobile=DateTime.UtcNow.AddSeconds(5);await ReadMobile();await EnsureMobileRequests();if(relay==null||relay.HasExited)StartRelay();}if(!preview&&autoMiner.Checked&&!updating&&File.Exists(Path.Combine(MinerRuntime.Folder,"staged-miner.json"))&&(mining.UnifiedState=="stopped"||mining.UnifiedState=="resting")){updating=true;try{await ActivateMiner();}finally{updating=false;}}if(!preview&&autoMiner.Checked&&!updating&&DateTime.UtcNow>=nextUpdate){nextUpdate=DateTime.UtcNow.AddHours(6);BeginInvoke((Action)(async()=>await CheckMinerUpdate(true)));}if(DateTime.UtcNow>=nextProbe){nextProbe=DateTime.UtcNow.AddSeconds(15);var probes=await Task.WhenAll(Probe(ApiFeedback.QuoteUrl),Probe(GatewayOrigin+"/"));network.Text="BigONE 公開報價 "+(probes[0]=="online"?"正常":probes[0]=="timeout"?"連線逾時":probes[0]=="offline"?"無法連線":probes[0]=="invalid_quote"?"報價格式異常":probes[0])+" / NAS "+probes[1]+"（每 15 秒）";Audit.Status("network_bigone",probes[0]);Audit.Status("network_nas",probes[1]);}
+    if(!preview&&DateTime.UtcNow>=nextMobile){nextMobile=DateTime.UtcNow.AddSeconds(5);await ReadMobile();await EnsureMobileRequests();if(relay==null||relay.HasExited)StartRelay();}if(!preview&&autoMiner.Checked&&!updating&&File.Exists(Path.Combine(MinerRuntime.Folder,"staged-miner.json"))&&(mining.UnifiedState=="stopped"||mining.UnifiedState=="resting")){updating=true;try{await ActivateMiner();}finally{updating=false;}}if(!preview&&autoMiner.Checked&&!updating&&DateTime.UtcNow>=nextUpdate){nextUpdate=DateTime.UtcNow.AddHours(6);BeginInvoke((Action)(async()=>await CheckMinerUpdate(true)));}if(DateTime.UtcNow>=nextProbe){nextProbe=DateTime.UtcNow.AddSeconds(15);RefreshColabQuota();var probes=await Task.WhenAll(Probe(ApiFeedback.QuoteUrl),Probe(GatewayOrigin+"/"));network.Text="BigONE 公開報價 "+(probes[0]=="online"?"正常":probes[0]=="timeout"?"連線逾時":probes[0]=="offline"?"無法連線":probes[0]=="invalid_quote"?"報價格式異常":probes[0])+" / NAS "+probes[1]+"（每 15 秒）";Audit.Status("network_bigone",probes[0]);Audit.Status("network_nas",probes[1]);}
    }finally{ticking=false;}}
   void StartRelay(){if(preview)return;try{if(relay!=null&&!relay.HasExited)return;if(DateTime.UtcNow<nextRelayAttempt)return;nextRelayAttempt=DateTime.UtcNow.AddSeconds(30);var existing=FindServiceProcess("node.exe",Path.Combine(Data.Install,"node.exe"),Path.Combine(Data.Install,"gateway","control-relay.mjs"));if(existing!=null){relay=existing;Audit.Status("nas_backup","adopted");return;}var info=new ProcessStartInfo(Path.Combine(Data.Install,"node.exe"),"\""+Path.Combine(Data.Install,"gateway","control-relay.mjs")+"\""){UseShellExecute=false,CreateNoWindow=true,WorkingDirectory=Data.Install,RedirectStandardOutput=true,RedirectStandardError=true};info.EnvironmentVariables["TAYA_CONTROL_HOME"]=Data.Home;info.EnvironmentVariables["TAYA_CONNECTOR_HOME"]=Environment.GetEnvironmentVariable("TAYA_CONNECTOR_HOME")??Path.Combine(Data.Home,"connector");relay=Process.Start(info);relay.BeginOutputReadLine();relay.BeginErrorReadLine();Audit.Event("nas_backup","starting","relay_started");}catch{Audit.Status("nas_backup","start_failed");}}
   async Task MobileRequest(string kind,object target){if(preview)return;try{await WorkerCall("mobile-request",new{kind=kind,target=target});string sent="已建立手機驗證待辦："+GatewayOrigin+"/_taya/control";if(kind=="bigone"&&!operating)apiStatus.Text=sent;if(kind=="router_ssh"||kind=="hostkey")sshStatus.Text=sent;Audit.Event("control_center","verification_required","mobile_request");}catch{if(kind=="bigone"&&!operating)apiStatus.Text="手機待辦建立失敗，請檢查服務紀錄。";else if(kind=="router_ssh"||kind=="hostkey")sshStatus.Text="手機待辦建立失敗，請檢查服務紀錄。";Audit.Event("control_center","error","mobile_request_failed");}}
