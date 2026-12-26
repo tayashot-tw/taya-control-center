@@ -1,0 +1,220 @@
+using System;
+using System.IO;
+using System.Linq;
+using System.Text;
+using System.Diagnostics;
+using System.Collections.Generic;
+using System.Text.RegularExpressions;
+using System.Threading.Tasks;
+
+namespace Unified {
+ public sealed class ColabSettings {
+  public static readonly string[] AllowedModels=new[]{
+   "gemini-3.5-flash-lite",
+   "gemini-3.1-flash-lite",
+   "gemini-helium",
+   "gemini-4-neon"
+  };
+  public static readonly string[] AllowedAccelerators=new[]{
+   "T4 GPU",
+   "L4 GPU",
+   "A100 GPU",
+   "CPU"
+  };
+
+  public string NotebookUrl="";
+  public string DriveFolder="";
+  public string DatasetExportPath="";
+  public int MaxRowsPerPair=25000;
+  public string Accelerator="T4 GPU";
+  public string GeminiModel="gemini-3.5-flash-lite";
+
+  public static string SettingsPath(){
+   return Path.Combine(Data.Home,"runs","colab-settings.json");
+  }
+
+  public static string DefaultExportPath(){
+   return Path.Combine(Data.Home,"runs","colab-export","taya_neural_market_dataset.csv");
+  }
+
+  public static bool IsAllowedColabOrDriveUrl(string value){
+   if(string.IsNullOrWhiteSpace(value))return true;
+   Uri uri;
+   if(!Uri.TryCreate(value.Trim(),UriKind.Absolute,out uri))return false;
+   if(!string.Equals(uri.Scheme,Uri.UriSchemeHttps,StringComparison.OrdinalIgnoreCase))return false;
+   string host=uri.Host.ToLowerInvariant();
+   return host=="colab.research.google.com" || host=="drive.google.com";
+  }
+
+  public static bool IsValidDriveFolder(string value){
+   if(string.IsNullOrWhiteSpace(value))return true;
+   string v=value.Trim();
+   if(IsAllowedColabOrDriveUrl(v))return true;
+   return Regex.IsMatch(v,"^[A-Za-z0-9_-]{10,128}$");
+  }
+
+  public static bool IsValidExportPath(string value){
+   if(string.IsNullOrWhiteSpace(value))return false;
+   string v=value.Trim();
+   if(v.IndexOfAny(Path.GetInvalidPathChars())>=0)return false;
+   if(!v.EndsWith(".csv",StringComparison.OrdinalIgnoreCase))return false;
+   try{
+    string full=Path.GetFullPath(v);
+    return !string.IsNullOrWhiteSpace(Path.GetDirectoryName(full));
+   }catch{
+    return false;
+   }
+  }
+
+  public void Validate(){
+   NotebookUrl=(NotebookUrl??"").Trim();
+   DriveFolder=(DriveFolder??"").Trim();
+   DatasetExportPath=string.IsNullOrWhiteSpace(DatasetExportPath)?DefaultExportPath():DatasetExportPath.Trim();
+   Accelerator=string.IsNullOrWhiteSpace(Accelerator)?"T4 GPU":Accelerator.Trim();
+   GeminiModel=string.IsNullOrWhiteSpace(GeminiModel)?"gemini-3.5-flash-lite":GeminiModel.Trim();
+
+   if(!IsAllowedColabOrDriveUrl(NotebookUrl))
+    throw new InvalidOperationException("Colab Notebook 網址僅允許 https://colab.research.google.com/ 或 https://drive.google.com/。");
+   if(!IsValidDriveFolder(DriveFolder))
+    throw new InvalidOperationException("Google Drive 資料夾請填寫有效的 https://drive.google.com/ 網址或資料夾 ID。");
+   if(!IsValidExportPath(DatasetExportPath))
+    throw new InvalidOperationException("資料集匯出路徑必須為有效的本機 .csv 檔案路徑。");
+   if(MaxRowsPerPair<500 || MaxRowsPerPair>100000)
+    throw new InvalidOperationException("每交易對匯出筆數須介於 500 至 100,000 之間。");
+   if(!AllowedModels.Contains(GeminiModel))
+    throw new InvalidOperationException("不支援的 Gemini 模型選擇。");
+   if(!AllowedAccelerators.Contains(Accelerator))
+    throw new InvalidOperationException("不支援的 Colab 加速器類型。");
+  }
+
+  public static ColabSettings Load(){
+   var cfg=new ColabSettings{DatasetExportPath=DefaultExportPath()};
+   var raw=Data.Read(SettingsPath());
+   if(raw==null)return cfg;
+   cfg.NotebookUrl=Data.Text(raw,"notebook_url","");
+   cfg.DriveFolder=Data.Text(raw,"drive_folder","");
+   string path=Data.Text(raw,"dataset_export_path","");
+   cfg.DatasetExportPath=string.IsNullOrWhiteSpace(path)?DefaultExportPath():path;
+   int rows=(int)Math.Round(Data.Num(raw,"max_rows_per_pair",25000));
+   cfg.MaxRowsPerPair=rows>=500 && rows<=100000?rows:25000;
+   string acc=Data.Text(raw,"accelerator","T4 GPU");
+   cfg.Accelerator=AllowedAccelerators.Contains(acc)?acc:"T4 GPU";
+   string model=Data.Text(raw,"gemini_model","gemini-3.5-flash-lite");
+   cfg.GeminiModel=AllowedModels.Contains(model)?model:"gemini-3.5-flash-lite";
+   return cfg;
+  }
+
+  public void Save(){
+   Validate();
+   // Never persist API keys into colab-settings.json; store only non-secret research parameters.
+   Data.Save(SettingsPath(),new{
+    schema=1,
+    notebook_url=NotebookUrl,
+    drive_folder=DriveFolder,
+    dataset_export_path=DatasetExportPath,
+    max_rows_per_pair=MaxRowsPerPair,
+    accelerator=Accelerator,
+    gemini_model=GeminiModel
+   });
+  }
+ }
+
+ public static class ColabRunner {
+  public static bool HasGeminiKey(){
+   string val=Environment.GetEnvironmentVariable("GEMINI_API_KEY",EnvironmentVariableTarget.User);
+   if(string.IsNullOrWhiteSpace(val))val=Environment.GetEnvironmentVariable("GEMINI_API_KEY");
+   return !string.IsNullOrWhiteSpace(val);
+  }
+
+  public static void SaveUserGeminiKey(string apiKey){
+   string trimmed=(apiKey??"").Trim();
+   if(trimmed.Length==0)return;
+   if(trimmed.Length<16 || trimmed.Any(char.IsWhiteSpace))
+    throw new InvalidOperationException("Gemini API Key 格式無效（不可含空白字元）。");
+   Environment.SetEnvironmentVariable("GEMINI_API_KEY",trimmed,EnvironmentVariableTarget.User);
+   Environment.SetEnvironmentVariable("GEMINI_API_KEY",trimmed,EnvironmentVariableTarget.Process);
+  }
+
+  public static void ClearUserGeminiKey(){
+   Environment.SetEnvironmentVariable("GEMINI_API_KEY",null,EnvironmentVariableTarget.User);
+   Environment.SetEnvironmentVariable("GEMINI_API_KEY",null,EnvironmentVariableTarget.Process);
+  }
+
+  static string ResolvePython(){
+   string venv=Path.Combine(Data.Home,".venv","Scripts","python.exe");
+   if(File.Exists(venv))return venv;
+   return "python.exe";
+  }
+
+  public static Task<string> ExportDatasetAsync(ColabSettings cfg){
+   cfg.Validate();
+   return Task.Run(()=>{
+    string script=Path.Combine(Data.Home,"export_colab_dataset.py");
+    if(!File.Exists(script))throw new FileNotFoundException("找不到去識別化匯出腳本："+script);
+    string runDir=Path.Combine(Data.Home,"runs","bigone-dual-live");
+    string args="\""+script+"\" --run-dir \""+runDir+"\" --out \""+cfg.DatasetExportPath+"\" --max-per-pair "+cfg.MaxRowsPerPair;
+    return RunPython(args,60000);
+   });
+  }
+
+  public static Task<string> RunGeminiOpsSummaryAsync(ColabSettings cfg){
+   cfg.Validate();
+   return Task.Run(()=>{
+    if(!HasGeminiKey())
+     throw new InvalidOperationException("尚未設定 GEMINI_API_KEY，請先於上方欄位輸入並儲存（只存本機使用者環境變數）。");
+    string script=Path.Combine(Data.Home,"ai_ops_summary.py");
+    if(!File.Exists(script))throw new FileNotFoundException("找不到雲端運維摘要腳本："+script);
+    string runDir=Path.Combine(Data.Home,"runs","bigone-dual-live");
+    string routerDir=Path.Combine(Data.Home,"runs","service-logs","router");
+    string args="\""+script+"\" --run-dir \""+runDir+"\" --router-dir \""+routerDir+"\" --model \""+cfg.GeminiModel+"\"";
+    return RunPython(args,45000);
+   });
+  }
+
+  static string RunPython(string args,int timeoutMs){
+   var info=new ProcessStartInfo(ResolvePython(),args){
+    UseShellExecute=false,
+    CreateNoWindow=true,
+    WorkingDirectory=Data.Home,
+    RedirectStandardOutput=true,
+    RedirectStandardError=true,
+    StandardOutputEncoding=Encoding.UTF8,
+    StandardErrorEncoding=Encoding.UTF8
+   };
+   string userKey=Environment.GetEnvironmentVariable("GEMINI_API_KEY",EnvironmentVariableTarget.User);
+   if(!string.IsNullOrWhiteSpace(userKey))info.EnvironmentVariables["GEMINI_API_KEY"]=userKey;
+   using(var proc=Process.Start(info)){
+    var stdout=proc.StandardOutput.ReadToEndAsync();
+    var stderr=proc.StandardError.ReadToEndAsync();
+    if(!proc.WaitForExit(timeoutMs)){
+     try{proc.Kill();}catch{}
+     throw new TimeoutException("執行逾時，請稍後重試。");
+    }
+    Task.WaitAll(stdout,stderr);
+    if(proc.ExitCode!=0){
+     string err=(stderr.Result??"").Trim();
+     if(err.Length==0)err=(stdout.Result??"").Trim();
+     throw new InvalidOperationException(err.Length>0?err:("執行失敗（ExitCode "+proc.ExitCode+"）"));
+    }
+    return (stdout.Result??"").Trim();
+   }
+  }
+
+  public static void OpenNotebook(ColabSettings cfg){
+   cfg.Validate();
+   if(string.IsNullOrWhiteSpace(cfg.NotebookUrl))
+    throw new InvalidOperationException("請先填寫 Colab Notebook 網址並儲存。");
+   Process.Start(new ProcessStartInfo(cfg.NotebookUrl){UseShellExecute=true});
+  }
+
+  public static void OpenDriveFolder(ColabSettings cfg){
+   cfg.Validate();
+   if(string.IsNullOrWhiteSpace(cfg.DriveFolder))
+    throw new InvalidOperationException("請先填寫 Google Drive 研究資料夾網址或 ID。");
+   string url=ColabSettings.IsAllowedColabOrDriveUrl(cfg.DriveFolder)
+    ?cfg.DriveFolder
+    :"https://drive.google.com/drive/folders/"+cfg.DriveFolder;
+   Process.Start(new ProcessStartInfo(url){UseShellExecute=true});
+  }
+ }
+}

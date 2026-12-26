@@ -14,7 +14,7 @@ Set-Location -LiteralPath $fly
 & (Join-Path $fly '.venv\Scripts\python.exe') -m PyInstaller (Join-Path $fly 'FlyNeuralTrader.spec') --noconfirm --log-level WARN --distpath $distRoot --workpath (Join-Path $fly ('build-'+$DistDirectory))
 if ($LASTEXITCODE -ne 0) { throw 'Python worker build failed' }
 Set-Location -LiteralPath $PSScriptRoot
-& 'C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe' /nologo /target:winexe /main:Unified.Program "/out:$output\TAYAControlCenter.exe" /reference:System.Windows.Forms.dll /reference:System.Drawing.dll /reference:System.Web.Extensions.dll /reference:System.Management.dll /reference:System.Security.dll .\Unified.cs .\ReleaseVersion.cs .\MiningControl.cs .\LaptopBridge.cs .\MinerRuntime.cs
+& 'C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe' /nologo /target:winexe /main:Unified.Program "/out:$output\TAYAControlCenter.exe" /reference:System.Windows.Forms.dll /reference:System.Drawing.dll /reference:System.Web.Extensions.dll /reference:System.Management.dll /reference:System.Security.dll .\Unified.cs .\ReleaseVersion.cs .\MiningControl.cs .\LaptopBridge.cs .\MinerRuntime.cs .\ColabResearch.cs
 if ($LASTEXITCODE -ne 0) { throw 'Native control center build failed' }
 $builtExe = Get-Item -LiteralPath (Join-Path $output 'TAYAControlCenter.exe')
 if ($builtExe.VersionInfo.ProductVersion -ne $releaseVersion) { throw 'Packaged release version mismatch' }

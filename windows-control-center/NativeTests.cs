@@ -13,6 +13,37 @@ namespace Unified {static class NativeTests {
    Assert(code==expected[i]&&!String.IsNullOrWhiteSpace(ApiFeedback.Message(errors[i],code)),"read-only verification response");
   }
  }
+ static void CheckColabSettings(string temp){
+  Data.Home=temp;
+  var ok=new ColabSettings{
+   NotebookUrl="https://colab.research.google.com/drive/1ExampleNotebookId12345",
+   DriveFolder="1ExampleDriveFolderId12345",
+   DatasetExportPath=Path.Combine(temp,"runs","colab-export","sample.csv"),
+   MaxRowsPerPair=15000,
+   Accelerator="L4 GPU",
+   GeminiModel="gemini-3.5-flash-lite"
+  };
+  ok.Save();
+  string raw=File.ReadAllText(ColabSettings.SettingsPath());
+  Assert(raw.IndexOf("api_key",StringComparison.OrdinalIgnoreCase)<0,"colab settings must never store api_key");
+  var loaded=ColabSettings.Load();
+  Assert(loaded.NotebookUrl==ok.NotebookUrl && loaded.DriveFolder==ok.DriveFolder && loaded.MaxRowsPerPair==15000 && loaded.Accelerator=="L4 GPU" && loaded.GeminiModel=="gemini-3.5-flash-lite","colab settings round-trip");
+  foreach(var badUrl in new[]{"http://colab.research.google.com/drive/123","https://evil.example.com/nb","javascript:alert(1)","file:///C:/Windows/win.ini"}){
+   bool failed=false;
+   try{new ColabSettings{NotebookUrl=badUrl,DatasetExportPath=ok.DatasetExportPath}.Validate();}catch{failed=true;}
+   Assert(failed,"unsafe colab url must be rejected: "+badUrl);
+  }
+  bool badRows=false;
+  try{new ColabSettings{DatasetExportPath=ok.DatasetExportPath,MaxRowsPerPair=10}.Validate();}catch{badRows=true;}
+  Assert(badRows,"out-of-range max_rows_per_pair rejected");
+  bool badModel=false;
+  try{new ColabSettings{DatasetExportPath=ok.DatasetExportPath,GeminiModel="gemini-2.0-flash"}.Validate();}catch{badModel=true;}
+  Assert(badModel,"deprecated or unknown gemini model rejected");
+  bool badExt=false;
+  try{new ColabSettings{DatasetExportPath=Path.Combine(temp,"bad.exe")}.Validate();}catch{badExt=true;}
+  Assert(badExt,"non-csv export path rejected");
+  Console.WriteLine("PASS: colab settings validation, URL allowlist, and no-secret persistence");
+ }
  static string Hash(string path){using(var input=File.OpenRead(path))using(var sha=SHA256.Create())return BitConverter.ToString(sha.ComputeHash(input)).Replace("-","").ToLowerInvariant();}
- [STAThread]static void Main(){Audit.Preview=true;CheckApiFeedback();Console.WriteLine("PASS: verification errors and quote health");TayaMining.Tests.Run();string temp=Path.Combine(Path.GetTempPath(),"taya-native-test-"+Guid.NewGuid().ToString("N"));Directory.CreateDirectory(temp);Data.Home=temp;MinerRuntime.Folder=Path.Combine(temp,"miners");Directory.CreateDirectory(MinerRuntime.Folder);string exe=Path.Combine(MinerRuntime.Folder,"wildrig.exe");File.WriteAllText(exe,"offline fixture");string manifest=Path.Combine(MinerRuntime.Folder,"active-miner.json");Data.Save(manifest,new{version="1.0.12",exe=exe,sha256=Hash(exe),previous=new{version="1.0.11",bundled=true}});string hash,version;Assert(MinerRuntime.Resolve("bundled.exe",out hash,out version)==exe,"candidate resolve");Assert(version=="1.0.12","candidate version");Assert(MinerRuntime.Rollback(),"rollback exists");Assert(MinerRuntime.Resolve("bundled.exe",out hash,out version)=="bundled.exe","bundled rollback");Assert(File.Exists(Path.Combine(MinerRuntime.Folder,"quarantined-versions.json")),"failed version quarantined");Data.Save(manifest,new{version="1.0.12",exe=exe,sha256=new string('0',64)});bool refused=false;try{MinerRuntime.Resolve("bundled.exe",out hash,out version);}catch{refused=true;}Assert(refused,"changed candidate refused");Data.Save(manifest,new{version="1.0.12",exe=Path.Combine(temp,"outside.exe"),sha256=new string('0',64)});refused=false;try{MinerRuntime.Resolve("bundled.exe",out hash,out version);}catch{refused=true;}Assert(refused,"outside executable refused");Console.WriteLine("PASS: native miner resolution, rollback, quarantine and hash/path protection. No miner started.");Directory.Delete(temp,true);}
+ [STAThread]static void Main(){Audit.Preview=true;CheckApiFeedback();Console.WriteLine("PASS: verification errors and quote health");TayaMining.Tests.Run();string temp=Path.Combine(Path.GetTempPath(),"taya-native-test-"+Guid.NewGuid().ToString("N"));Directory.CreateDirectory(temp);Data.Home=temp;CheckColabSettings(temp);MinerRuntime.Folder=Path.Combine(temp,"miners");Directory.CreateDirectory(MinerRuntime.Folder);string exe=Path.Combine(MinerRuntime.Folder,"wildrig.exe");File.WriteAllText(exe,"offline fixture");string manifest=Path.Combine(MinerRuntime.Folder,"active-miner.json");Data.Save(manifest,new{version="1.0.12",exe=exe,sha256=Hash(exe),previous=new{version="1.0.11",bundled=true}});string hash,version;Assert(MinerRuntime.Resolve("bundled.exe",out hash,out version)==exe,"candidate resolve");Assert(version=="1.0.12","candidate version");Assert(MinerRuntime.Rollback(),"rollback exists");Assert(MinerRuntime.Resolve("bundled.exe",out hash,out version)=="bundled.exe","bundled rollback");Assert(File.Exists(Path.Combine(MinerRuntime.Folder,"quarantined-versions.json")),"failed version quarantined");Data.Save(manifest,new{version="1.0.12",exe=exe,sha256=new string('0',64)});bool refused=false;try{MinerRuntime.Resolve("bundled.exe",out hash,out version);}catch{refused=true;}Assert(refused,"changed candidate refused");Data.Save(manifest,new{version="1.0.12",exe=Path.Combine(temp,"outside.exe"),sha256=new string('0',64)});refused=false;try{MinerRuntime.Resolve("bundled.exe",out hash,out version);}catch{refused=true;}Assert(refused,"outside executable refused");Console.WriteLine("PASS: native miner resolution, rollback, quarantine and hash/path protection. No miner started.");Directory.Delete(temp,true);}
 }}

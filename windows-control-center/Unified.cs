@@ -83,7 +83,7 @@ namespace Unified {
   readonly NeuralCanvas neural=new NeuralCanvas{Dock=DockStyle.Top,Height=260};readonly Label neuralText=new Label();
   TayaMining.MainForm mining;BridgeForm bridge;System.Windows.Forms.Timer timer=new System.Windows.Forms.Timer();bool legacyMiningGuard=false,legacyBridgeGuard=false;bool ticking=false,operating=false;DateTime verifiedUntil=DateTime.MinValue,nextProbe=DateTime.MinValue;DateTime nextRelayAttempt=DateTime.MinValue;DateTime nextMobile=DateTime.MinValue;string verifiedIdentity="",approvedFingerprint="";Process sshWorker,relay;bool closing=false;
   public MainForm(bool isPreview){preview=isPreview;Text="TAYA 統一控制中心 " + ReleaseVersion.Current + "｜採集・監控・挖礦・神經元・SSH";Font=new Font("Microsoft JhengHei UI",10);AutoScaleMode=AutoScaleMode.Dpi;StartPosition=FormStartPosition.CenterScreen;var screen=Screen.PrimaryScreen.WorkingArea;Size=new Size(Math.Min(1180,screen.Width-40),Math.Min(900,screen.Height-60));MinimumSize=new Size(Math.Min(850,screen.Width-40),Math.Min(620,screen.Height-60));Controls.Add(tabs);
-   OverviewTab();NeuralTab();CapitalTab();PolicyTab();StrategyTab();SshTab();LogsTab();MinerTab();
+   OverviewTab();NeuralTab();CapitalTab();PolicyTab();StrategyTab();ColabTab();SshTab();LogsTab();MinerTab();
    legacyMiningGuard=Process.GetProcessesByName("TayaMiningControl").Length>0;legacyBridgeGuard=Process.GetProcessesByName("TAYA-Laptop-Bridge").Length>0;if(!preview&&!legacyMiningGuard)legacyMiningGuard=!ClaimLegacy("Local\\TayaMiningControl",ref legacyMiningMutex);if(!preview&&!legacyBridgeGuard)legacyBridgeGuard=!ClaimLegacy("Local\\TayaLaptopBridgeController",ref legacyBridgeMutex);mining=new TayaMining.MainForm();bridge=new BridgeForm();if(preview||legacyMiningGuard)mining.UnifiedPreview();if(preview||legacyBridgeGuard)bridge.UnifiedPreview();if(legacyMiningGuard)mining.Enabled=false;if(legacyBridgeGuard)bridge.Enabled=false;
    Embed("挖礦／GPU",mining);Embed("設備採集",bridge);
    timer.Interval=2000;timer.Tick+=async(s,e)=>await Tick();Shown+=async(s,e)=>{if(!preview){await EnsureBackend();StartRelay();if(!legacyBridgeGuard)try{bridge.UnifiedStart();}catch{Audit.Status("collector","verification_required");}if(!legacyMiningGuard)ApplyHandoff();}timer.Start();await Tick();};
@@ -92,6 +92,11 @@ namespace Unified {
    key.TextChanged+=(s,e)=>InvalidateApi();secret.TextChanged+=(s,e)=>InvalidateApi();
    FormClosed+=(s,e)=>ReleaseLegacyLocks();Audit.Event("control_center","running","started");
   }
+  readonly TextBox colabNotebookUrl=new TextBox{Width=560},colabDriveFolder=new TextBox{Width=560},colabExportPath=new TextBox{Width=560},colabGeminiKey=new TextBox{UseSystemPasswordChar=true,Width=420};
+  readonly NumericUpDown colabMaxRows=new NumericUpDown{Minimum=500,Maximum=100000,Increment=1000,Value=25000,Width=160};
+  readonly ComboBox colabAccelerator=new ComboBox{DropDownStyle=ComboBoxStyle.DropDownList,Width=180},colabGeminiModel=new ComboBox{DropDownStyle=ComboBoxStyle.DropDownList,Width=240};
+  readonly Label colabKeyState=new Label{AutoSize=true,MaximumSize=new Size(960,0)},colabStatus=new Label{AutoSize=true,MaximumSize=new Size(960,0)};
+  readonly TextBox colabOutput=new TextBox{Multiline=true,ReadOnly=true,ScrollBars=ScrollBars.Both,Width=960,Height=220,WordWrap=true};
   readonly NotifyIcon notify=new NotifyIcon();
   System.Threading.Mutex legacyMiningMutex,legacyBridgeMutex;
   bool ClaimLegacy(string name,ref System.Threading.Mutex field){if(field!=null)return true;var candidate=new System.Threading.Mutex(false,name);bool owned=false;try{owned=candidate.WaitOne(0);}catch(System.Threading.AbandonedMutexException){owned=true;}if(!owned){candidate.Dispose();return false;}field=candidate;return true;}
@@ -281,6 +286,104 @@ namespace Unified {
   void CapitalTab(){var p=Page("策略資金／追加");Add(p,allocationInfo);allocationInfo.Text=AllocationSummary();capitalPaxg.DecimalPlaces=8;capitalUsdt.DecimalPlaces=8;capitalPaxg.Maximum=decimal.MaxValue;capitalUsdt.Maximum=decimal.MaxValue;Add(p,Label("首次只承接舊策略帳本 USDT。手動賣幣所得可於驗證後查看未分配金額，只登記要追加的部分。PEARL 達最低單額自動換成 USDT，按實收追加。"));Add(p,Label("請先停止實盤並核對掛單，再完成入金與登記。手動登記只填額外新增 PAXG 或 USDT。追加不計為獲利或獎勵；需重新驗證 API，並由你啟動後核對套用。"));Field(p,"本次新增 PAXG",capitalPaxg);Field(p,"本次新增 USDT",capitalUsdt);Add(p,Button("登記資金（未送單）",async()=>{if(preview||operating)return;try{var result=await Http("/api/capital",new{PAXG=capitalPaxg.Value.ToString(System.Globalization.CultureInfo.InvariantCulture),USDT=capitalUsdt.Value.ToString(System.Globalization.CultureInfo.InvariantCulture)});InvalidateApi();allocationInfo.Text=AllocationSummary();apiStatus.Text=Data.Text(result,"message");MessageBox.Show(apiStatus.Text+"\n"+allocationInfo.Text,"策略資金");}catch(Exception ex){MessageBox.Show(ex.Message,"資金登記未完成");}}));Add(p,Button("取消待核對登記",async()=>{if(preview)return;try{var result=await Http("/api/capital",new{cancel=true});InvalidateApi();allocationInfo.Text=AllocationSummary();MessageBox.Show(Data.Text(result,"message"),"策略資金");}catch(Exception ex){MessageBox.Show(ex.Message,"資金登記未完成");}}));}
   void PolicyTab(){var p=Page("停止條件");Add(p,Label("數值 0 表示停用該項；設定儲存後於下一次安全檢查套用。"));drawdown.Maximum=100;Field(p,"淨獲利目標（USDT）",profit);Field(p,"最大淨虧損（USDT）",loss);Field(p,"最大回撤（%），相對運行期間最高淨值",drawdown);Field(p,"最長運行時間（分鐘，含斷線等待）",minutes);profitAction.Items.AddRange(new object[]{"嘗試賣為 USDT，再停止","保留資產，停止"});lossAction.Items.AddRange(new object[]{"保留資產，停止","嘗試賣為 USDT，再停止"});profitAction.SelectedIndex=0;lossAction.SelectedIndex=0;Field(p,"獲利觸發後",profitAction);Field(p,"虧損／回撤／時間觸發後",lossAction);Add(p,minimum);Add(p,Button("由手機設定停止條件",async()=>await MobileRequest("stop_policy",new{policy=Data.Read(Path.Combine(Data.Home,"runs","stop-policy.json"))})));var policy=Data.Read(Path.Combine(Data.Home,"runs","stop-policy.json"));if(policy!=null){profit.Value=(decimal)Data.Num(policy,"profit_target_usdt",1000);loss.Value=(decimal)Data.Num(policy,"max_loss_usdt");drawdown.Value=(decimal)Data.Num(policy,"max_drawdown_pct");minutes.Value=(decimal)Data.Num(policy,"max_runtime_minutes");minimum.Checked=Convert.ToBoolean(Data.Get(policy,"below_minimum",true));profitAction.SelectedIndex=Data.Text(policy,"profit_action")=="hold_assets"?1:0;lossAction.SelectedIndex=Data.Text(policy,"loss_action")=="sell_to_usdt"?1:0;}
    Add(p,Button("儲存停止條件",()=>{if(preview)return;var settings=new{profit_target_usdt=profit.Value.ToString(System.Globalization.CultureInfo.InvariantCulture),max_loss_usdt=loss.Value.ToString(System.Globalization.CultureInfo.InvariantCulture),max_drawdown_pct=drawdown.Value.ToString(System.Globalization.CultureInfo.InvariantCulture),max_runtime_minutes=minutes.Value.ToString(System.Globalization.CultureInfo.InvariantCulture),below_minimum=minimum.Checked,profit_action=profitAction.SelectedIndex==0?"sell_to_usdt":"hold_assets",loss_action=lossAction.SelectedIndex==0?"hold_assets":"sell_to_usdt"};Data.Save(Path.Combine(Data.Home,"runs","stop-policy.json"),settings);Audit.Event("neural","configured","stop_policy_saved");MessageBox.Show("停止條件已儲存，於下一次檢查套用。","TAYA");}));Add(p,Label("雙幣餘額歸零、帳本／金鑰不符、未知委託、TLS 驗證失敗等保護必須保留。平倉是有次數上限的嘗試，不能保證成交。"));}
+  void ColabTab(){
+   var p=Page("Colab／雲端研究");
+   Add(p,Label("將重運算（果蠅讀出層訓練、R12/R13 多行情風控網格搜尋）卸載至 Google Colab GPU，並以零 VRAM 雲端 Gemini API 產出運維摘要。"));
+   colabAccelerator.Items.AddRange(ColabSettings.AllowedAccelerators);
+   colabGeminiModel.Items.AddRange(ColabSettings.AllowedModels);
+   var cfg=ColabSettings.Load();
+   colabNotebookUrl.Text=cfg.NotebookUrl;
+   colabDriveFolder.Text=cfg.DriveFolder;
+   colabExportPath.Text=cfg.DatasetExportPath;
+   colabMaxRows.Value=cfg.MaxRowsPerPair;
+   colabAccelerator.SelectedItem=cfg.Accelerator;
+   colabGeminiModel.SelectedItem=cfg.GeminiModel;
+   Field(p,"Colab Notebook 網址（https://colab.research.google.com/...）",colabNotebookUrl);
+   Field(p,"Google Drive 研究資料夾網址或 ID",colabDriveFolder);
+   Field(p,"去識別化資料集本地匯出路徑（.csv）",colabExportPath);
+   Field(p,"每交易對最大匯出筆數（500–100,000）",colabMaxRows);
+   Field(p,"Colab 雲端加速器備忘",colabAccelerator);
+   Field(p,"雲端運維摘要模型（零本機 VRAM）",colabGeminiModel);
+   Field(p,"Gemini API Key（只存本機使用者環境變數，留空不覆寫、不寫入 JSON）",colabGeminiKey);
+   Action refreshKeyState=()=>{colabKeyState.Text="Gemini API Key 狀態："+(ColabRunner.HasGeminiKey()?"已設定於本機使用者環境變數（未寫入設定檔）":"尚未設定（需填入並儲存後方可執行雲端 AI 摘要）");};
+   refreshKeyState();
+   Add(p,colabKeyState);
+   Func<ColabSettings> currentCfg=()=>new ColabSettings{
+    NotebookUrl=colabNotebookUrl.Text,
+    DriveFolder=colabDriveFolder.Text,
+    DatasetExportPath=colabExportPath.Text,
+    MaxRowsPerPair=(int)colabMaxRows.Value,
+    Accelerator=Convert.ToString(colabAccelerator.SelectedItem??"T4 GPU"),
+    GeminiModel=Convert.ToString(colabGeminiModel.SelectedItem??"gemini-3.5-flash-lite")
+   };
+   var row1=new FlowLayoutPanel{AutoSize=true};
+   row1.Controls.Add(Button("儲存 Colab 設定",()=>{
+    if(preview)return;
+    try{
+     var next=currentCfg();
+     next.Save();
+     if(!string.IsNullOrWhiteSpace(colabGeminiKey.Text)){
+      ColabRunner.SaveUserGeminiKey(colabGeminiKey.Text);
+      colabGeminiKey.Text="";
+     }
+     refreshKeyState();
+     colabStatus.Text="設定已儲存至 "+ColabSettings.SettingsPath();
+     Audit.Event("colab","configured","colab_settings_saved");
+    }catch(Exception ex){
+     MessageBox.Show(ex.Message,"Colab 設定未儲存");
+    }
+   }));
+   row1.Controls.Add(Button("清除本機 Gemini Key",()=>{
+    if(preview)return;
+    ColabRunner.ClearUserGeminiKey();
+    colabGeminiKey.Text="";
+    refreshKeyState();
+    colabStatus.Text="已從本機使用者環境變數移除 GEMINI_API_KEY。";
+    Audit.Event("colab","configured","gemini_key_cleared");
+   }));
+   Add(p,row1);
+   var row2=new FlowLayoutPanel{AutoSize=true};
+   row2.Controls.Add(Button("匯出去識別化資料集（CSV）",async()=>{
+    if(preview)return;
+    try{
+     var next=currentCfg();
+     next.Save();
+     colabStatus.Text="正在匯出並執行雙時態防洩漏稽核…";
+     string outText=await ColabRunner.ExportDatasetAsync(next);
+     colabOutput.Text=outText;
+     colabStatus.Text="去識別化資料集匯出完成（零餘額、零金鑰、零委託 ID）。";
+     Audit.Event("colab","exported","dataset_exported");
+    }catch(Exception ex){
+     colabStatus.Text="匯出失敗："+ex.Message;
+    }
+   }));
+   row2.Controls.Add(Button("開啟 Colab Notebook",()=>{
+    try{ColabRunner.OpenNotebook(currentCfg());}
+    catch(Exception ex){MessageBox.Show(ex.Message,"無法開啟 Colab");}
+   }));
+   row2.Controls.Add(Button("開啟 Drive 研究資料夾",()=>{
+    try{ColabRunner.OpenDriveFolder(currentCfg());}
+    catch(Exception ex){MessageBox.Show(ex.Message,"無法開啟 Google Drive");}
+   }));
+   row2.Controls.Add(Button("執行零 VRAM 雲端 AI 摘要",async()=>{
+    if(preview)return;
+    try{
+     var next=currentCfg();
+     next.Save();
+     colabStatus.Text="正在透過雲端 "+next.GeminiModel+" 產生運維摘要…";
+     string summary=await ColabRunner.RunGeminiOpsSummaryAsync(next);
+     colabOutput.Text=summary;
+     colabStatus.Text="雲端 AI 摘要完成（0 MB 本機 VRAM）。";
+     Audit.Event("colab","verified","gemini_summary_ok");
+    }catch(Exception ex){
+     colabStatus.Text="雲端 AI 摘要失敗："+ex.Message;
+    }
+   }));
+   Add(p,row2);
+   Add(p,colabStatus);
+   Add(p,colabOutput);
+   Add(p,Label("合規與隱私保護：僅匯出公開報價與神經放電率；Colab 嚴禁執行加密貨幣挖礦程式，僅供研究、訓練與離線回測。"));
+  }
   void SshTab(){var p=Page("SSH／BE92U 日誌");Field(p,"SSH 主機",sshHost);Field(p,"連接埠",sshPort);Field(p,"使用者",sshUser);Field(p,"SSH 密碼（只留在記憶體；亦可由手機加密提供）",sshPassword);var row=new FlowLayoutPanel{AutoSize=true};row.Controls.Add(Button("測試 SSH（唯讀）",async()=>await CheckSsh()));row.Controls.Add(Button("啟用每小時採集",async()=>await StartSsh()));row.Controls.Add(Button("由手機輸入 SSH",async()=>await MobileRequest("router_ssh",new{host=sshHost.Text,port=(int)sshPort.Value,username=sshUser.Text})));row.Controls.Add(Button("停止排程",()=>{if(!preview)File.WriteAllText(Path.Combine(Data.Home,"runs","SSH_STOP"),"");}));Add(p,row);sshStatus.AutoSize=true;sshStatus.MaximumSize=new Size(1000,0);Add(p,sshStatus);Add(p,Label("僅採集 syslog、dmesg 與 uptime；不讀取路由器配置或私鑰。斷線後自動補採一份最新紀錄，接著每小時執行；驗證失敗或主機金鑰變更需手機確認。"));}
   void LogsTab(){var p=Page("本地 LOG／NAS");Add(p,Label("各服務狀態每 30 秒記錄一次；啟停、錯誤、斷線與恢復即時記錄。NAS 備份採用原配對簽章，斷線排隊補傳。"));backupStatus.AutoSize=true;backupStatus.MaximumSize=new Size(1000,0);Add(p,backupStatus);Add(p,Button("開啟本地紀錄資料夾",()=>{Directory.CreateDirectory(Audit.DirectoryPath);Process.Start(Audit.DirectoryPath);}));logView.Width=1000;logView.Height=430;logView.Dock=DockStyle.None;Add(p,logView);Add(p,Button("重新整理 LOG",LoadLogs));}
   string MarketRows(object state){
