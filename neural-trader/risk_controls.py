@@ -1,18 +1,26 @@
-"""Pure position-cap and fee-aware partial take-profit risk controls.
+"""Pure position-cap, partial take-profit, trailing profit-lock, and stop-loss risk controls.
 
 Independent of the neural decoder. Invalid configuration fails closed.
-Never places market orders; partial take-profit uses passive post-only limit asks.
+Never places market orders; all risk exits use passive post-only limit asks.
 """
 from decimal import Decimal, ROUND_UP
 import json
 
 from bigone_client import D, PAIR, decimal, fee_reserve, floor, sizing_bounds, valid_order
 
+RISK_EXIT_REASONS = ('PARTIAL_TAKE_PROFIT', 'TRAILING_PROFIT_LOCK', 'STOP_LOSS')
+
 DEFAULT = {
     'enabled': True,
     'max_position_fraction': '0.65',
     'take_profit_net_pct': '0.03',
     'take_profit_sell_fraction': '0.5',
+    'trailing_arm_net_pct': '0.06',
+    'trailing_drawdown_pct': '0.035',
+    'trailing_min_net_pct': '0.01',
+    'trailing_sell_fraction': '1.0',
+    'stop_loss_net_pct': '0.06',
+    'stop_loss_sell_fraction': '1.0',
 }
 
 
@@ -25,17 +33,41 @@ def validate(value):
     cap = Decimal(str(result['max_position_fraction']))
     tp = Decimal(str(result['take_profit_net_pct']))
     frac = Decimal(str(result['take_profit_sell_fraction']))
+    trail_arm = Decimal(str(result['trailing_arm_net_pct']))
+    trail_dd = Decimal(str(result['trailing_drawdown_pct']))
+    trail_min = Decimal(str(result['trailing_min_net_pct']))
+    trail_frac = Decimal(str(result['trailing_sell_fraction']))
+    sl_net = Decimal(str(result['stop_loss_net_pct']))
+    sl_frac = Decimal(str(result['stop_loss_sell_fraction']))
     if not cap.is_finite() or not D(0) <= cap <= D(1):
         raise ValueError('單幣倉位上限超出範圍（需介於 0–1）')
     if not tp.is_finite() or not D(0) <= tp <= D(5):
         raise ValueError('分批停利門檻超出範圍（需介於 0–5）')
     if not frac.is_finite() or not D(0) < frac <= D(1):
         raise ValueError('分批停利賣出比例超出範圍（需介於 0–1）')
+    if not trail_arm.is_finite() or not D(0) <= trail_arm <= D(5):
+        raise ValueError('移動止盈啟動門檻超出範圍（需介於 0–5）')
+    if not trail_dd.is_finite() or not D(0) <= trail_dd < D(1):
+        raise ValueError('移動止盈回撤門檻超出範圍（需介於 0–1）')
+    if not trail_min.is_finite() or not D(0) <= trail_min <= D(5):
+        raise ValueError('移動止盈最低淨利超出範圍（需介於 0–5）')
+    if not trail_frac.is_finite() or not D(0) < trail_frac <= D(1):
+        raise ValueError('移動止盈賣出比例超出範圍（需介於 0–1）')
+    if not sl_net.is_finite() or not D(0) <= sl_net < D(1):
+        raise ValueError('停損門檻超出範圍（需介於 0–1）')
+    if not sl_frac.is_finite() or not D(0) < sl_frac <= D(1):
+        raise ValueError('停損賣出比例超出範圍（需介於 0–1）')
     return {
         'enabled': result['enabled'],
         'max_position_fraction': str(cap),
         'take_profit_net_pct': str(tp),
         'take_profit_sell_fraction': str(frac),
+        'trailing_arm_net_pct': str(trail_arm),
+        'trailing_drawdown_pct': str(trail_dd),
+        'trailing_min_net_pct': str(trail_min),
+        'trailing_sell_fraction': str(trail_frac),
+        'stop_loss_net_pct': str(sl_net),
+        'stop_loss_sell_fraction': str(sl_frac),
     }
 
 
@@ -62,8 +94,27 @@ def effective_cost_basis(memory, base):
     return None
 
 
+def update_position_peak(memory, base, bid):
+    """Track highest observed bid while holding a position; reset when flat."""
+    base = decimal(base)
+    bid = decimal(bid)
+    if base <= 0:
+        memory['peak_bid_price'] = None
+        return None
+    if bid <= 0:
+        return decimal(memory['peak_bid_price']) if memory.get('peak_bid_price') else None
+    candidates = [bid]
+    if memory.get('peak_bid_price'):
+        candidates.append(decimal(memory['peak_bid_price']))
+    if memory.get('tp_anchor_price'):
+        candidates.append(decimal(memory['tp_anchor_price']))
+    peak = max(candidates)
+    memory['peak_bid_price'] = str(peak)
+    return peak
+
+
 def record_position_cost(memory, prev_base, prev_cash, base_after, cash_after, intent=None):
-    """Maintain weighted-average cost basis and take-profit anchor on confirmed fills."""
+    """Maintain weighted-average cost basis, take-profit anchor, and peak bid on confirmed fills."""
     prev_base = decimal(prev_base)
     prev_cash = decimal(prev_cash)
     base_after = decimal(base_after)
@@ -74,13 +125,23 @@ def record_position_cost(memory, prev_base, prev_cash, base_after, cash_after, i
     if base_after <= 0:
         memory['cost_basis_usdt'] = '0'
         memory['tp_anchor_price'] = None
+        memory['peak_bid_price'] = None
         return
 
     if db > 0 and dq < 0:
         prev_cost = effective_cost_basis(memory, prev_base) or D(0)
-        memory['cost_basis_usdt'] = str(prev_cost + (-dq))
+        new_cost = prev_cost + (-dq)
+        memory['cost_basis_usdt'] = str(new_cost)
         if prev_base <= 0:
             memory['tp_anchor_price'] = None
+            memory['peak_bid_price'] = None
+        elif memory.get('tp_anchor_price'):
+            old_anchor = decimal(memory['tp_anchor_price'])
+            buy_px = (-dq) / db
+            if buy_px < old_anchor:
+                new_avg = new_cost / base_after
+                blended = (prev_base * old_anchor + db * buy_px) / base_after
+                memory['tp_anchor_price'] = str(max(new_avg, blended))
         return
 
     if db < 0 and dq > 0:
@@ -91,6 +152,11 @@ def record_position_cost(memory, prev_base, prev_cash, base_after, cash_after, i
             px = decimal(intent['payload']['price'])
             old = decimal(memory['tp_anchor_price']) if memory.get('tp_anchor_price') else D(0)
             memory['tp_anchor_price'] = str(max(px, old))
+            old_peak = decimal(memory['peak_bid_price']) if memory.get('peak_bid_price') else D(0)
+            memory['peak_bid_price'] = str(max(px, old_peak))
+        elif intent and intent.get('risk_reason') in ('TRAILING_PROFIT_LOCK', 'STOP_LOSS'):
+            px = decimal(intent['payload']['price'])
+            memory['peak_bid_price'] = str(px)
 
 
 def _resellable(base, amount, price, rules):
@@ -150,6 +216,41 @@ def apply_position_cap(payload, base, bid, total_equity, rules, policy):
     return candidate, '', meta
 
 
+def _build_passive_ask(pair, base, bid, ask, rules, sell_frac):
+    """Build a passive post-only limit ASK with dust guard, or return (None, status)."""
+    tick = D(1).scaleb(-int(rules['quote_scale']))
+    price = max(tick, ask.quantize(tick, rounding=ROUND_UP))
+    reserve = fee_reserve(rules)
+    min_quote = decimal(rules['min_quote_value'])
+    max_quote = decimal(rules.get('max_quote_value', '100000'))
+    max_base = decimal(rules['max_base_amount']) if 'max_base_amount' in rules else D('Infinity')
+    sellable_max = floor(min(base / reserve, max_quote / price, max_base), rules['base_scale'])
+    if sellable_max <= 0 or sellable_max * price < min_quote:
+        return None, 'BELOW_MINIMUM'
+
+    target = floor(sellable_max * sell_frac, rules['base_scale'])
+    if target <= 0 or target * price < min_quote:
+        target = sellable_max
+    else:
+        remaining_base = base - target
+        if 0 < remaining_base * bid < min_quote:
+            # Avoid stranding unsellable dust below exchange minimum.
+            target = sellable_max
+
+    payload = valid_order({
+        'asset_pair_name': rules.get('name', pair or PAIR),
+        'side': 'ASK',
+        'type': 'LIMIT',
+        'price': str(price),
+        'amount': str(target),
+        'immediate_or_cancel': False,
+        'post_only': True,
+    }, rules)
+    if not payload:
+        return None, 'INVALID_ORDER'
+    return payload, 'OK'
+
+
 def plan_take_profit(pair, memory, base, bid, ask, rules, policy):
     """Build a passive post-only partial SELL when net gain exceeds threshold."""
     meta = {
@@ -195,37 +296,9 @@ def plan_take_profit(pair, memory, base, bid, ask, rules, policy):
         meta['tp_status'] = 'BELOW_TARGET'
         return None, meta
 
-    tick = D(1).scaleb(-int(rules['quote_scale']))
-    price = max(tick, ask.quantize(tick, rounding=ROUND_UP))
-    reserve = fee_reserve(rules)
-    min_quote = decimal(rules['min_quote_value'])
-    max_quote = decimal(rules.get('max_quote_value', '100000'))
-    max_base = decimal(rules['max_base_amount']) if 'max_base_amount' in rules else D('Infinity')
-    sellable_max = floor(min(base / reserve, max_quote / price, max_base), rules['base_scale'])
-    if sellable_max <= 0 or sellable_max * price < min_quote:
-        meta['tp_status'] = 'BELOW_MINIMUM'
-        return None, meta
-
-    target = floor(sellable_max * sell_frac, rules['base_scale'])
-    if target <= 0 or target * price < min_quote:
-        target = sellable_max
-    else:
-        remaining_base = base - target
-        if 0 < remaining_base * bid < min_quote:
-            # Avoid stranding unsellable dust below exchange minimum.
-            target = sellable_max
-
-    payload = valid_order({
-        'asset_pair_name': rules.get('name', pair or PAIR),
-        'side': 'ASK',
-        'type': 'LIMIT',
-        'price': str(price),
-        'amount': str(target),
-        'immediate_or_cancel': False,
-        'post_only': True,
-    }, rules)
+    payload, status = _build_passive_ask(pair, base, bid, ask, rules, sell_frac)
     if not payload:
-        meta['tp_status'] = 'INVALID_ORDER'
+        meta['tp_status'] = status
         return None, meta
 
     meta.update(
@@ -238,3 +311,97 @@ def plan_take_profit(pair, memory, base, bid, ask, rules, policy):
         order_lifetime='UNTIL_NEXT_DECISION',
     )
     return payload, meta
+
+
+def plan_risk_exit(pair, memory, base, bid, ask, rules, policy):
+    """Unified passive risk exit planner:
+    1. Partial take-profit (when net gain vs max(avg_entry, tp_anchor) >= take_profit_net_pct)
+    2. Trailing profit lock (when peak net >= trailing_arm_net_pct, pullback >= trailing_drawdown_pct,
+       and current net >= trailing_min_net_pct)
+    3. Hard stop-loss (when current net <= -stop_loss_net_pct)
+    """
+    tp_payload, meta = plan_take_profit(pair, memory, base, bid, ask, rules, policy)
+    meta.setdefault('risk_peak_bid', None)
+    meta.setdefault('risk_peak_net_pct', None)
+    meta.setdefault('risk_pullback_pct', None)
+    meta.setdefault('risk_curr_net_pct', None)
+    meta['risk_exit_status'] = 'NONE'
+
+    if tp_payload is not None:
+        meta['risk_exit_status'] = 'TRIGGERED_TP'
+        return tp_payload, meta
+    if not policy or not policy.get('enabled'):
+        return None, meta
+
+    base_d, bid_d, ask_d = decimal(base), decimal(bid), decimal(ask)
+    if base_d <= 0 or bid_d <= 0 or ask_d < bid_d:
+        return None, meta
+    if ask_d > bid_d * D('1.01'):
+        meta['risk_exit_status'] = 'WIDE_SPREAD'
+        return None, meta
+    cost_basis = effective_cost_basis(memory, base_d)
+    if cost_basis is None or cost_basis <= 0:
+        return None, meta
+
+    avg_entry = cost_basis / base_d
+    exit_fee = max(
+        D(0),
+        decimal(rules.get('maker_fee_rate', '0')),
+        decimal(rules.get('taker_fee_rate', '0')),
+    )
+    curr_net = bid_d * (1 - exit_fee) / avg_entry - 1
+    peak_candidates = [bid_d]
+    if memory.get('peak_bid_price'):
+        peak_candidates.append(decimal(memory['peak_bid_price']))
+    if memory.get('tp_anchor_price'):
+        peak_candidates.append(decimal(memory['tp_anchor_price']))
+    peak_bid = max(peak_candidates)
+    peak_net = peak_bid * (1 - exit_fee) / avg_entry - 1
+    pullback = (peak_bid - bid_d) / peak_bid if peak_bid > 0 else D(0)
+
+    meta.update(
+        risk_peak_bid=str(peak_bid),
+        risk_peak_net_pct=round(float(peak_net * 100), 4),
+        risk_pullback_pct=round(float(pullback * 100), 4),
+        risk_curr_net_pct=round(float(curr_net * 100), 4),
+    )
+
+    trail_arm = decimal(policy.get('trailing_arm_net_pct', '0'))
+    trail_dd = decimal(policy.get('trailing_drawdown_pct', '0'))
+    trail_min = decimal(policy.get('trailing_min_net_pct', '0'))
+    trail_frac = decimal(policy.get('trailing_sell_fraction', '1.0'))
+    if trail_arm > 0 and trail_dd > 0 and peak_net >= trail_arm:
+        meta['risk_exit_status'] = 'TRAILING_ARMED'
+        if pullback >= trail_dd and curr_net >= trail_min:
+            payload, status = _build_passive_ask(pair, base_d, bid_d, ask_d, rules, trail_frac)
+            if payload is not None:
+                meta.update(
+                    risk_exit_status='TRIGGERED_TRAILING',
+                    risk_reason='TRAILING_PROFIT_LOCK',
+                    proposed_price=payload['price'],
+                    proposed_amount=payload['amount'],
+                    proposed_quote_usdt=str(decimal(payload['price']) * decimal(payload['amount'])),
+                    order_style='RISK_POST_ONLY_TRAILING_LOCK',
+                    order_lifetime='UNTIL_NEXT_DECISION',
+                )
+                return payload, meta
+            meta['risk_exit_status'] = f'TRAILING_{status}'
+
+    sl_net = decimal(policy.get('stop_loss_net_pct', '0'))
+    sl_frac = decimal(policy.get('stop_loss_sell_fraction', '1.0'))
+    if sl_net > 0 and curr_net <= -sl_net:
+        payload, status = _build_passive_ask(pair, base_d, bid_d, ask_d, rules, sl_frac)
+        if payload is not None:
+            meta.update(
+                risk_exit_status='TRIGGERED_STOP_LOSS',
+                risk_reason='STOP_LOSS',
+                proposed_price=payload['price'],
+                proposed_amount=payload['amount'],
+                proposed_quote_usdt=str(decimal(payload['price']) * decimal(payload['amount'])),
+                order_style='RISK_POST_ONLY_STOP_LOSS',
+                order_lifetime='UNTIL_NEXT_DECISION',
+            )
+            return payload, meta
+        meta['risk_exit_status'] = f'SL_{status}'
+
+    return None, meta

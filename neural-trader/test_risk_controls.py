@@ -215,12 +215,103 @@ class RiskControlsTest(unittest.TestCase):
         state = {
             'pair': 'PAXG-USDT', 'base': '0', 'cash': '10',
             'capital_epoch': 1, 'positions': {'KAS': '100'},
-            'tracks': {'KAS-USDT': {'base': '100', 'cost_basis_usdt': '2.0', 'tp_anchor_price': '0.025'}},
+            'tracks': {'KAS-USDT': {
+                'base': '100', 'cost_basis_usdt': '2.0',
+                'tp_anchor_price': '0.025', 'peak_bid_price': '0.026',
+            }},
         }
         pf.position_update(state, 'KAS-USDT', D('0'), D('12.5'))
         mem = pf.track(state, 'KAS-USDT')
         self.assertEqual(mem['cost_basis_usdt'], '0')
         self.assertIsNone(mem['tp_anchor_price'])
+        self.assertIsNone(mem['peak_bid_price'])
+
+    def test_lower_price_addon_recomputes_tp_anchor_instead_of_staying_stuck(self):
+        state = {
+            'pair': 'PAXG-USDT', 'base': '0', 'cash': '20',
+            'capital_epoch': 5, 'positions': {'KAS': '500'},
+            'tracks': {'KAS-USDT': {
+                'base': '500', 'cost_basis_usdt': '11.20',
+                'tp_anchor_price': '0.02432', 'peak_bid_price': '0.02467',
+            }},
+        }
+        # Buy 500 more KAS at 0.02000 (10 USDT) -> blended avg_entry = 21.20 / 1000 = 0.02120.
+        # Old anchor 0.02432 blends to (500*0.02432 + 500*0.02000)/1000 = 0.02216!
+        pf.position_update(state, 'KAS-USDT', D('1000'), D('10'))
+        mem = pf.track(state, 'KAS-USDT')
+        self.assertEqual(decimal(mem['tp_anchor_price']), D('0.02216'))
+        # Rebound to 0.02350 (+5.8% above blended anchor 0.02216, still below old 0.02432) now triggers TP!
+        payload, meta = risk_controls.plan_risk_exit(
+            'KAS-USDT', mem, D('1000'), D('0.02350'), D('0.02355'), KAS_RULES, risk_controls.DEFAULT)
+        self.assertIsNotNone(payload)
+        self.assertEqual(meta['risk_reason'], 'PARTIAL_TAKE_PROFIT')
+        self.assertEqual(meta['risk_exit_status'], 'TRIGGERED_TP')
+
+    def test_trailing_profit_lock_arms_and_triggers_on_pullback(self):
+        # Exact live KAS shape: 582.57 KAS, avg_entry ~0.022431, tp_anchor 0.02432 (+8.2% net >= 6% arm).
+        mem = {
+            'base': '582.56798', 'cost_basis_usdt': '13.0676072',
+            'tp_anchor_price': '0.02432',
+        }
+        # Current bid 0.02406: pullback from 0.02432 is 1.07% (< 3.5%) -> ARMED, NOT triggered.
+        risk_controls.update_position_peak(mem, D('582.56798'), D('0.02406'))
+        self.assertEqual(mem['peak_bid_price'], '0.02432')
+        p_hold, m_hold = risk_controls.plan_risk_exit(
+            'KAS-USDT', mem, D('582.56798'), D('0.02406'), D('0.02412'), KAS_RULES, risk_controls.DEFAULT)
+        self.assertIsNone(p_hold)
+        self.assertEqual(m_hold['risk_exit_status'], 'TRAILING_ARMED')
+
+        # Pullback to 0.02345 (3.58% below 0.02432, still +4.33% net >= +1% min) -> triggers passive post_only ASK!
+        p_tr, m_tr = risk_controls.plan_risk_exit(
+            'KAS-USDT', mem, D('582.56798'), D('0.02345'), D('0.02350'), KAS_RULES, risk_controls.DEFAULT)
+        self.assertIsNotNone(p_tr)
+        self.assertTrue(p_tr['post_only'])
+        self.assertEqual(p_tr['side'], 'ASK')
+        self.assertEqual(p_tr['price'], '0.02350')
+        self.assertEqual(m_tr['risk_reason'], 'TRAILING_PROFIT_LOCK')
+        self.assertEqual(m_tr['risk_exit_status'], 'TRIGGERED_TRAILING')
+
+    def test_stop_loss_triggers_below_threshold_and_respects_wide_spread(self):
+        mem = {'base': '500', 'cost_basis_usdt': '10.00'}  # avg_entry = 0.02000
+        # -5.2% net (0.01900): above -6.0% stop-loss -> hold.
+        p1, m1 = risk_controls.plan_risk_exit(
+            'KAS-USDT', mem, D('500'), D('0.01900'), D('0.01905'), KAS_RULES, risk_controls.DEFAULT)
+        self.assertIsNone(p1)
+        self.assertEqual(m1['risk_exit_status'], 'NONE')
+
+        # -6.4% net (0.01875) with wide spread (>1%) -> fail closed!
+        pw, mw = risk_controls.plan_risk_exit(
+            'KAS-USDT', mem, D('500'), D('0.01875'), D('0.01920'), KAS_RULES, risk_controls.DEFAULT)
+        self.assertIsNone(pw)
+        self.assertEqual(mw['risk_exit_status'], 'WIDE_SPREAD')
+
+        # -6.4% net (0.01875) normal spread -> triggers passive post_only STOP_LOSS!
+        p2, m2 = risk_controls.plan_risk_exit(
+            'KAS-USDT', mem, D('500'), D('0.01875'), D('0.01880'), KAS_RULES, risk_controls.DEFAULT)
+        self.assertIsNotNone(p2)
+        self.assertTrue(p2['post_only'])
+        self.assertEqual(p2['price'], '0.01880')
+        self.assertEqual(m2['risk_reason'], 'STOP_LOSS')
+        self.assertEqual(m2['risk_exit_status'], 'TRIGGERED_STOP_LOSS')
+
+    def test_pending_policy_cancels_cleared_trailing_and_stop_loss(self):
+        tr_intent = {
+            'payload': {'asset_pair_name': 'KAS-USDT', 'side': 'ASK', 'price': '0.02350', 'amount': '576.00'},
+            'remaining_amount': '576.00',
+            'risk_reason': 'TRAILING_PROFIT_LOCK',
+        }
+        dec = {'side': 'HOLD', 'risk_reason': None}
+        self.assertEqual(trade_runner.pending_policy(tr_intent, dec, None, 5), 'CANCEL')
+        self.assertEqual(dec['cancel_reason'], 'TRAILING_STOP_CLEARED')
+
+        sl_intent = {
+            'payload': {'asset_pair_name': 'KAS-USDT', 'side': 'ASK', 'price': '0.01880', 'amount': '495.00'},
+            'remaining_amount': '495.00',
+            'risk_reason': 'STOP_LOSS',
+        }
+        dec2 = {'side': 'HOLD', 'risk_reason': None}
+        self.assertEqual(trade_runner.pending_policy(sl_intent, dec2, None, 5), 'CANCEL')
+        self.assertEqual(dec2['cancel_reason'], 'STOP_LOSS_RECOVERED')
 
 
 if __name__ == '__main__':

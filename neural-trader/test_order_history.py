@@ -59,3 +59,14 @@ class OrderHistoryTest(unittest.TestCase):
         for _ in range(50):
             self.append('NEW','0.0213',pair='KAS-USDT')
         self.assertEqual(len(self.read()),40)
+
+    def test_records_r12_risk_cancel_reasons(self):
+        for code in ('TP_BELOW_THRESHOLD', 'ABOVE_POSITION_CAP', 'TRAILING_STOP_CLEARED', 'STOP_LOSS_RECOVERED'):
+            self.append('NEW', '0.02400', pair='KAS-USDT')
+            ev = dict(time='2026-12-26T05:00:00+00:00', pair='KAS-USDT', live=True,
+                      capital_epoch=3, order=None,
+                      decision=dict(pending_order_action='CANCEL', cancel_reason=code))
+            with self.path.open('a', encoding='utf8') as stream:
+                stream.write(json.dumps(ev) + '\n')
+            rows = self.read()
+            self.assertEqual(rows[0].get('reason'), code)

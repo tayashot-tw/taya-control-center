@@ -14,7 +14,7 @@
 ┌─────────────────────────────────────────────────────────────────────────┐
 │ Windows 11 Host (RTX GPU / .NET WinForms + Python CUDA + Node Relay)    │
 │  ├── windows-control-center/   統一控制中心 UI、挖礦安全守衛、採集監督   │
-│  ├── neural-trader/            GPU 果蠅神經網路交易核心 (2.5.0-r11-risk) │
+│  ├── neural-trader/            GPU 果蠅神經網路交易核心 (2.5.0-r12-risk) │
 │  └── External (not bundled):   WildRig NG (SHA-256 校驗)、Beszel Agent  │
 └───────────────┬─────────────────────────────────────────┬───────────────┘
                 │ Outbound HTTPS (RSA-2048 / Ed25519      │ Outbound HTTPS
@@ -44,7 +44,7 @@
 | [`windows-control-center/`](windows-control-center/) | C# (.NET Framework 4.x WinForms), PowerShell, Node.js | 統一控制中心主程式：WildRig NG 挖礦控制（85°C／拔電／斷線 30 秒保護、定時休息）、Beszel 採集監督、神經交易啟動與策略管理、BE92U／路由器每小時 SSH 唯讀日誌採集與本機稽核。 |
 | [`nas-gateway/`](nas-gateway/) | Node.js 20+ (Zero npm deps), Docker Compose | Synology NAS 安全監控閘道：串接 OpenTAKServer 管理員＋MFA 驗證、RSA/Ed25519 簽章防重放、手機端到端加密憑證中繼（`/_taya/control`）、神經盤面即時轉發、PearlHash 與 UPS 狀態。 |
 | [`android-app/`](android-app/) | Java, Android SDK 35, Gradle 8.x | 原生 Android 控制與監控 App（`6.1.3`，已移除舊 Armor EdgeAI 模組）：原生獨立挖礦開關、即時算力與狀態、UPS 電費估算與手機驗證中心入口。 |
-| [`neural-trader/`](neural-trader/) | Python 3.11+, PyTorch (CUDA), Cryptography, Paramiko | 基於 Janelia MaleCNS v1.0 果蠅連接體拓撲的 GPU LIF 脈衝神經交易實驗系統（`2.5.0-r11-risk`）：支援 BigONE 雙幣被動掛單（`post_only`）、R11 純風控模組（單幣倉位上限＋費後分批停利）、離線回放測試，以及去識別化直播畫面（[`dashboard/broadcast.html`](neural-trader/dashboard/broadcast.html)｜[YouTube 即時實盤直播](https://www.youtube.com/watch?v=9sQurVo-luE)）。 |
+| [`neural-trader/`](neural-trader/) | Python 3.11+, PyTorch (CUDA), Cryptography, Paramiko | 基於 Janelia MaleCNS v1.0 果蠅連接體拓撲的 GPU LIF 脈衝神經交易實驗系統（`2.5.0-r12-risk`）：支援 BigONE 雙幣被動掛單（`post_only`）、R12 純風控模組（單幣倉位上限＋費後分批停利＋移動止盈鎖利＋硬停損）、離線回放測試，以及去識別化直播畫面（[`dashboard/broadcast.html`](neural-trader/dashboard/broadcast.html)｜[YouTube 即時實盤直播](https://www.youtube.com/watch?v=9sQurVo-luE)）。 |
 | [`scripts/audit_release.py`](scripts/audit_release.py) | Python 3 | 自動化去識別化與零外洩掃描工具，確保發布前不含金鑰、帳密、私網 IP、個人網域或二進位執行檔。 |
 
 ---

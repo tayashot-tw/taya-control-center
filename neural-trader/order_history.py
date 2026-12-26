@@ -60,7 +60,9 @@ class Journal:
             if action=='CANCEL' and previous:
                 code=decision.get('cancel_reason')
                 if code in ('TREND_LOST','ABOVE_NET_CEILING','BELOW_REACH_FLOOR',
-                            'RESIZE','REPRICE','SIDE_CHANGED'):
+                            'RESIZE','REPRICE','SIDE_CHANGED',
+                            'TP_BELOW_THRESHOLD','ABOVE_POSITION_CAP',
+                            'TRAILING_STOP_CLEARED','STOP_LOSS_RECOVERED'):
                     detail['reason']=code
                 terminal=decision.get('cancel_final_state')
                 if (terminal in ('CANCELLED','CANCELED','FILLED','REJECTED')

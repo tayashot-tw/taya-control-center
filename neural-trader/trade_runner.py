@@ -16,7 +16,7 @@ from bigone_client import BigONE, D, PAIR, decimal, plan, neural_plan, neural_tr
 from bigone_client import MarketClockUnavailable, MarketDataUnavailable
 import entry_quality
 import risk_controls
-WORKER_REVISION = '2.5.0-r11-risk'
+WORKER_REVISION = '2.5.0-r12-risk'
 from external_markets import ExternalMarkets
 from neural_policy import inventory_mode
 from reward_signal import reward_signal
@@ -630,9 +630,13 @@ def pending_policy(intent,decision,payload,quote_scale=None):
     if not intent:
         return 'NEW' if payload else 'NONE'
     previous=intent['payload']
-    if intent.get('risk_reason')=='PARTIAL_TAKE_PROFIT':
-        if decision.get('risk_reason')!='PARTIAL_TAKE_PROFIT' or payload is None:
-            decision['cancel_reason']='TP_BELOW_THRESHOLD'
+    if intent.get('risk_reason') in risk_controls.RISK_EXIT_REASONS:
+        if decision.get('risk_reason') != intent.get('risk_reason') or payload is None:
+            decision['cancel_reason'] = {
+                'PARTIAL_TAKE_PROFIT': 'TP_BELOW_THRESHOLD',
+                'TRAILING_PROFIT_LOCK': 'TRAILING_STOP_CLEARED',
+                'STOP_LOSS': 'STOP_LOSS_RECOVERED',
+            }[intent['risk_reason']]
             return 'CANCEL'
     if previous['side']=='BID' and decision.get('position_cap_veto'):
         decision['cancel_reason']='ABOVE_POSITION_CAP'
@@ -882,16 +886,20 @@ class MultiEngine:
         d.update(pair=p,input_bid=str(b),input_ask=str(a),reward_signal=stimulus,
                  decision_budget_seconds=DECISION_INTERVAL,price_updated_before_history=True)
         full_base=owner.inventory(p)[0]
+        if owner is self.ledger:
+            risk_controls.update_position_peak(memory,full_base,b)
+            owner.save()
         row,payload,meta=pf.rank(d,base,cash,quote,rules,candles,
                                  total_equity=total_equity,risk_policy=risk_policy)
         d.update(meta)
-        tp_payload,tp_meta=risk_controls.plan_take_profit(p,memory,full_base,b,a,rules,risk_policy)
+        tp_payload,tp_meta=risk_controls.plan_risk_exit(p,memory,full_base,b,a,rules,risk_policy)
         d.update(tp_meta)
         if tp_payload is not None and owner is self.ledger:
             d['raw_neural_side']=d.get('side')
             d['side']='SELL'
-            d['risk_reason']='PARTIAL_TAKE_PROFIT'
-            row.update(side='SELL',eligible=True,reason='',edge_pct=tp_meta['tp_net_gain_pct'])
+            d['risk_reason']=tp_meta['risk_reason']
+            edge_val=tp_meta['tp_net_gain_pct'] if tp_meta['risk_reason']=='PARTIAL_TAKE_PROFIT' else tp_meta.get('risk_curr_net_pct',0.0)
+            row.update(side='SELL',eligible=True,reason='',edge_pct=edge_val)
         row.update(enabled=owner is self.ledger,holding=str(full_base),bid=str(b))
         return row,d,candles
 
@@ -957,22 +965,26 @@ class MultiEngine:
             quote_at=time.monotonic()
             quote=review_quote(client,focus,deadline)
             bid,ask,_=quote
-            is_tp_focus=(d.get('risk_reason')=='PARTIAL_TAKE_PROFIT'
-                         or (state['pending'] and state['pending'].get('risk_reason')=='PARTIAL_TAKE_PROFIT'
-                             and state['pending']['payload']['asset_pair_name']==focus))
-            if is_tp_focus:
-                tp_payload,tp_meta=risk_controls.plan_take_profit(
-                    focus,pf.track(state,focus),ledger.inventory(focus)[0],bid,ask,rules,risk_policy)
+            is_risk_exit=(d.get('risk_reason') in risk_controls.RISK_EXIT_REASONS
+                          or (state['pending'] and state['pending'].get('risk_reason') in risk_controls.RISK_EXIT_REASONS
+                              and state['pending']['payload']['asset_pair_name']==focus))
+            if is_risk_exit:
+                focus_mem=pf.track(state,focus)
+                focus_base=ledger.inventory(focus)[0]
+                risk_controls.update_position_peak(focus_mem,focus_base,bid)
+                tp_payload,tp_meta=risk_controls.plan_risk_exit(
+                    focus,focus_mem,focus_base,bid,ask,rules,risk_policy)
                 d.update(tp_meta)
                 if tp_payload is not None:
                     d['side']='SELL'
-                    d['risk_reason']='PARTIAL_TAKE_PROFIT'
+                    d['risk_reason']=tp_meta['risk_reason']
                     payload=tp_payload
-                    latest={**rows[focus],'side':'SELL','eligible':True,'reason':'','edge_pct':tp_meta['tp_net_gain_pct']}
+                    edge_val=tp_meta['tp_net_gain_pct'] if tp_meta['risk_reason']=='PARTIAL_TAKE_PROFIT' else tp_meta.get('risk_curr_net_pct',0.0)
+                    latest={**rows[focus],'side':'SELL','eligible':True,'reason':'','edge_pct':edge_val}
                 else:
                     d['risk_reason']=None
                     payload=None
-                    latest={**rows[focus],'eligible':False,'reason':'價格回落低於扣費後停利門檻，暫不賣出'}
+                    latest={**rows[focus],'eligible':False,'reason':'價格未達風控賣出門檻，暫不賣出'}
                 meta={}
             else:
                 latest,payload,meta=pf.rank(d,*ledger.inventory(focus),quote,rules,bars[focus],
@@ -1010,13 +1022,21 @@ class MultiEngine:
                     quote_at=time.monotonic()
                     quote=review_quote(client,focus,deadline)
                     bid,ask,_=quote
-                    if d.get('risk_reason')=='PARTIAL_TAKE_PROFIT':
-                        tp_payload,tp_meta=risk_controls.plan_take_profit(
-                            focus,pf.track(state,focus),ledger.inventory(focus)[0],bid,ask,rules,risk_policy)
+                    if d.get('risk_reason') in risk_controls.RISK_EXIT_REASONS:
+                        focus_mem=pf.track(state,focus)
+                        focus_base=ledger.inventory(focus)[0]
+                        risk_controls.update_position_peak(focus_mem,focus_base,bid)
+                        tp_payload,tp_meta=risk_controls.plan_risk_exit(
+                            focus,focus_mem,focus_base,bid,ask,rules,risk_policy)
                         d.update(tp_meta)
                         payload=tp_payload
-                        latest=({**rows[focus],'side':'SELL','eligible':True,'reason':'','edge_pct':tp_meta['tp_net_gain_pct']}
-                                if tp_payload is not None else {**rows[focus],'eligible':False,'reason':'價格回落低於扣費後停利門檻，暫不賣出'})
+                        if tp_payload is not None:
+                            d['risk_reason']=tp_meta['risk_reason']
+                            edge_val=tp_meta['tp_net_gain_pct'] if tp_meta['risk_reason']=='PARTIAL_TAKE_PROFIT' else tp_meta.get('risk_curr_net_pct',0.0)
+                            latest={**rows[focus],'side':'SELL','eligible':True,'reason':'','edge_pct':edge_val}
+                        else:
+                            d['risk_reason']=None
+                            latest={**rows[focus],'eligible':False,'reason':'價格未達風控賣出門檻，暫不賣出'}
                         meta={}
                     else:
                         latest,payload,meta=pf.rank(d,*ledger.inventory(focus),quote,rules,bars[focus],
@@ -1079,9 +1099,9 @@ class MultiEngine:
         if payload:
             heartbeat(self.directory,'ordering',focus+' 送單及核對')
             if ledger.live:
-                is_tp=d.get('risk_reason')=='PARTIAL_TAKE_PROFIT'
+                is_risk=d.get('risk_reason') in risk_controls.RISK_EXIT_REASONS
                 sent=execute(client,ledger,payload,quote_at,rules=rules,decision_deadline=deadline,
-                             observation_cursor=None if is_tp else d['observation_cursor'],
+                             observation_cursor=None if is_risk else d['observation_cursor'],
                              risk_reason=d.get('risk_reason'))
                 if not sent:
                     payload=None
@@ -1097,9 +1117,9 @@ class MultiEngine:
                     last=state['last_order']
                     note=f"{focus} {last['state']}，成交 {last['filled_amount']}"
             else:
-                is_tp=d.get('risk_reason')=='PARTIAL_TAKE_PROFIT'
+                is_risk=d.get('risk_reason') in risk_controls.RISK_EXIT_REASONS
                 note=paper_open(ledger,payload,bid,ask,
-                                observation_cursor=None if is_tp else d['observation_cursor'],
+                                observation_cursor=None if is_risk else d['observation_cursor'],
                                 risk_reason=d.get('risk_reason'))
             if payload:
                 day=datetime.now(timezone.utc).date().isoformat()
