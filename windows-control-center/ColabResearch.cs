@@ -172,16 +172,28 @@ namespace Unified {
    });
   }
 
+  static string FindLatestMinerLog(){
+   try{
+    string root=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"TAYA","ControlCenter","miners");
+    if(!Directory.Exists(root))return null;
+    return Directory.GetFiles(root,"trial-mining.log",SearchOption.AllDirectories)
+     .OrderByDescending(f=>File.GetLastWriteTimeUtc(f))
+     .FirstOrDefault();
+   }catch{
+    return null;
+   }
+  }
+
   public static Task<string> RunGeminiOpsSummaryAsync(ColabSettings cfg){
    cfg.Validate();
    return Task.Run(()=>{
-    if(!HasGeminiKey())
-     throw new InvalidOperationException("尚未設定 GEMINI_API_KEY，請先於上方欄位輸入並儲存（只存本機使用者環境變數）。");
     string script=Path.Combine(Data.Home,"ai_ops_summary.py");
     if(!File.Exists(script))throw new FileNotFoundException("找不到雲端運維摘要腳本："+script);
     string runDir=Path.Combine(Data.Home,"runs","bigone-dual-live");
     string routerDir=Path.Combine(Data.Home,"runs","service-logs","router");
     string args="\""+script+"\" --run-dir \""+runDir+"\" --router-dir \""+routerDir+"\" --model \""+cfg.GeminiModel+"\" --max-daily-calls "+cfg.MaxDailyAiCalls;
+    string minerLog=FindLatestMinerLog();
+    if(!string.IsNullOrWhiteSpace(minerLog))args+=" --miner-log \""+minerLog+"\"";
     if(!cfg.StopOnQuotaExhausted)args+=" --allow-paid-models";
     return RunPython(args,45000);
    });

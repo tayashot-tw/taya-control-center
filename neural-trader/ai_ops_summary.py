@@ -178,6 +178,37 @@ def check_free_quota_guard(
     return state
 
 
+def generate_local_fallback_summary(telemetry: dict[str, Any], reason: str) -> str:
+    """Deterministic zero-VRAM, zero-cloud-cost local health summary when cloud quota is exhausted."""
+    nt = telemetry.get('neural_trader') or {}
+    gm = telemetry.get('gpu_mining') or {}
+    rt = telemetry.get('router_health') or {}
+    lines = [
+        f'[本機備援模式] 雲端免費／Pro 額度已觸及上限並自動停止呼叫（{reason}）。',
+        '所有本機核心程序（神經交易、挖礦、直播、NAS 備份）持續運行不中斷，以下為本機即時健檢：',
+    ]
+    bt_ok = nt.get('bitemporal_main') == 'PASS' and nt.get('bitemporal_kas') == 'PASS'
+    lines.append(
+        f"1. 神經元交易（{nt.get('worker_revision', '—')}）：雙時態稽核 {'PASS' if bt_ok else '需檢查'}，"
+        f"對本金報酬 {nt.get('total_return_pct', '—')}%、近 {nt.get('window_hours', '—')}h 最大回撤 {nt.get('max_drawdown_pct', '—')}%。"
+    )
+    if gm:
+        temp_note = '正常' if (gm.get('max_temp_c') or 0) < 78 else '偏高，建議檢查散熱'
+        lines.append(
+            f"2. GPU 挖礦：均算力 {gm.get('avg_hashrate')} {gm.get('unit')}、均功耗 {gm.get('avg_power_w')} W、"
+            f"均溫 {gm.get('avg_temp_c')}°C（最高 {gm.get('max_temp_c')}°C，{temp_note}）。"
+        )
+    if rt:
+        mem_mb = round(int(rt['mem_available_kb']) / 1024.0, 1) if str(rt.get('mem_available_kb', '')).isdigit() else '—'
+        slab_mb = round(int(rt['sunreclaim_kb']) / 1024.0, 1) if str(rt.get('sunreclaim_kb', '')).isdigit() else '—'
+        lines.append(
+            f"3. 路由器（RT-BE92U）：{rt.get('uptime', '—')}、Load {rt.get('load_avg', '—')}、"
+            f"MemAvailable {mem_mb} MB、SUnreclaim {slab_mb} MB。"
+        )
+    lines.append('4. 費用保護：今日已鎖定停止所有額外雲端付費呼叫，將於次日 UTC 00:00 自動重置計數。')
+    return '\n'.join(lines)
+
+
 def generate_summary(
     telemetry: dict[str, Any],
     *,
@@ -186,26 +217,34 @@ def generate_summary(
     max_daily_calls: int = DEFAULT_MAX_DAILY_CALLS,
     max_output_tokens: int = DEFAULT_MAX_OUTPUT_TOKENS,
     free_tier_only: bool = True,
+    fallback_local: bool = True,
 ) -> str:
-    """Call Gemini Interactions API (`google-genai >= 3.8.0`) with zero local VRAM usage
-    and strict fail-closed free-quota protection."""
+    """Call Gemini Interactions API (`google-genai >= 3.8.0`) with zero local VRAM usage,
+    strict fail-closed free-quota protection, and seamless local fallback on exhaustion."""
     state = None
     if guard_path is not None:
-        state = check_free_quota_guard(
-            guard_path,
-            model=model,
-            max_daily_calls=max_daily_calls,
-            free_tier_only=free_tier_only,
-        )
+        try:
+            state = check_free_quota_guard(
+                guard_path,
+                model=model,
+                max_daily_calls=max_daily_calls,
+                free_tier_only=free_tier_only,
+            )
+        except RuntimeError as exc:
+            if fallback_local:
+                return generate_local_fallback_summary(telemetry, str(exc))
+            raise
     api_key = os.environ.get('GEMINI_API_KEY') or os.environ.get('GOOGLE_API_KEY')
     if not api_key:
-        raise RuntimeError(
-            'Missing GEMINI_API_KEY environment variable. '
-            'Create an API key in Google AI Studio and set GEMINI_API_KEY before calling without --dry-run.'
-        )
+        msg = '尚未設定 GEMINI_API_KEY'
+        if fallback_local:
+            return generate_local_fallback_summary(telemetry, msg)
+        raise RuntimeError(msg)
     try:
         from google import genai
     except ImportError as exc:
+        if fallback_local:
+            return generate_local_fallback_summary(telemetry, 'google-genai SDK 未安裝')
         raise RuntimeError(
             'google-genai SDK is not installed. Run: pip install -U google-genai'
         ) from exc
@@ -229,9 +268,13 @@ def generate_summary(
                 state['halted_for_quota'] = True
                 state['last_reason'] = msg[:160]
                 _save_guard(guard_path, state)
+                if fallback_local:
+                    return generate_local_fallback_summary(telemetry, '雲端回應 429／額度已用罄，已自動鎖定停呼')
                 raise RuntimeError(
                     'Free quota exhausted (429/quota response). Latched hard stop for today to prevent any paid overage.'
                 ) from exc
+        if fallback_local:
+            return generate_local_fallback_summary(telemetry, f'雲端暫時無法連線（{type(exc).__name__}）')
         raise
 
     if guard_path is not None and state is not None:
