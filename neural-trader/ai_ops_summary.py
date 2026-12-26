@@ -23,7 +23,7 @@ from typing import Any
 
 import quant_audit
 
-DEFAULT_MODEL = 'gemini-helium'
+DEFAULT_MODEL = 'gemini-3.5-flash-lite'
 
 SYSTEM_INSTRUCTION = (
     '你是資深量化交易與居家伺服器維運工程師。'
@@ -139,7 +139,7 @@ def generate_summary(telemetry: dict[str, Any], *, model: str = DEFAULT_MODEL) -
             'google-genai SDK is not installed. Run: pip install -U google-genai'
         ) from exc
 
-    client = genai.Client(api_key=api_key)
+    client = genai.Client(api_key=api_key, http_options={'timeout': 30_000})
     prompt = '以下是最新去識別化系統遙測 JSON，請進行健康評估與優化建議：\n' + json.dumps(
         telemetry, ensure_ascii=False, indent=2
     )
