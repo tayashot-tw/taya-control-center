@@ -93,7 +93,8 @@ namespace Unified {
    FormClosed+=(s,e)=>ReleaseLegacyLocks();Audit.Event("control_center","running","started");
   }
   readonly TextBox colabNotebookUrl=new TextBox{Width=560},colabDriveFolder=new TextBox{Width=560},colabExportPath=new TextBox{Width=560},colabGeminiKey=new TextBox{UseSystemPasswordChar=true,Width=420};
-  readonly NumericUpDown colabMaxRows=new NumericUpDown{Minimum=500,Maximum=100000,Increment=1000,Value=25000,Width=160};
+  readonly NumericUpDown colabMaxRows=new NumericUpDown{Minimum=500,Maximum=100000,Increment=1000,Value=25000,Width=160},colabDailyCalls=new NumericUpDown{Minimum=0,Maximum=500,Increment=1,Value=20,Width=120},colabMonthlyUsd=new NumericUpDown{Minimum=0,Maximum=10,DecimalPlaces=2,Increment=0.5M,Value=8.00M,Width=120};
+  readonly CheckBox colabStopOnQuota=new CheckBox{Text="免費／Google AI Pro 贈送額度用完自動停止（絕不超額付費）",Checked=true,AutoSize=true};
   readonly ComboBox colabAccelerator=new ComboBox{DropDownStyle=ComboBoxStyle.DropDownList,Width=180},colabGeminiModel=new ComboBox{DropDownStyle=ComboBoxStyle.DropDownList,Width=240};
   readonly Label colabKeyState=new Label{AutoSize=true,MaximumSize=new Size(960,0)},colabStatus=new Label{AutoSize=true,MaximumSize=new Size(960,0)};
   readonly TextBox colabOutput=new TextBox{Multiline=true,ReadOnly=true,ScrollBars=ScrollBars.Both,Width=960,Height=220,WordWrap=true};
@@ -296,6 +297,9 @@ namespace Unified {
    colabDriveFolder.Text=cfg.DriveFolder;
    colabExportPath.Text=cfg.DatasetExportPath;
    colabMaxRows.Value=cfg.MaxRowsPerPair;
+   colabDailyCalls.Value=cfg.MaxDailyAiCalls;
+   colabMonthlyUsd.Value=(decimal)cfg.MaxMonthlyCreditUsd;
+   colabStopOnQuota.Checked=cfg.StopOnQuotaExhausted;
    colabAccelerator.SelectedItem=cfg.Accelerator;
    colabGeminiModel.SelectedItem=cfg.GeminiModel;
    Field(p,"Colab Notebook 網址（https://colab.research.google.com/...）",colabNotebookUrl);
@@ -304,6 +308,9 @@ namespace Unified {
    Field(p,"每交易對最大匯出筆數（500–100,000）",colabMaxRows);
    Field(p,"Colab 雲端加速器備忘",colabAccelerator);
    Field(p,"雲端運維摘要模型（零本機 VRAM）",colabGeminiModel);
+   Field(p,"每日雲端 AI 上限次數（0＝停用）",colabDailyCalls);
+   Field(p,"每月贈送額度安全上限（USD，最高 10.00）",colabMonthlyUsd);
+   Add(p,colabStopOnQuota);
    Field(p,"Gemini API Key（只存本機使用者環境變數，留空不覆寫、不寫入 JSON）",colabGeminiKey);
    Action refreshKeyState=()=>{colabKeyState.Text="Gemini API Key 狀態："+(ColabRunner.HasGeminiKey()?"已設定於本機使用者環境變數（未寫入設定檔）":"尚未設定（需填入並儲存後方可執行雲端 AI 摘要）");};
    refreshKeyState();
@@ -313,6 +320,9 @@ namespace Unified {
     DriveFolder=colabDriveFolder.Text,
     DatasetExportPath=colabExportPath.Text,
     MaxRowsPerPair=(int)colabMaxRows.Value,
+    MaxDailyAiCalls=(int)colabDailyCalls.Value,
+    MaxMonthlyCreditUsd=(double)colabMonthlyUsd.Value,
+    StopOnQuotaExhausted=colabStopOnQuota.Checked,
     Accelerator=Convert.ToString(colabAccelerator.SelectedItem??"T4 GPU"),
     GeminiModel=Convert.ToString(colabGeminiModel.SelectedItem??"gemini-3.5-flash-lite")
    };

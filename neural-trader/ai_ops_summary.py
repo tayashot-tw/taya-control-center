@@ -14,6 +14,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+from datetime import datetime, timezone
 import gzip
 import json
 import os
@@ -24,6 +25,10 @@ from typing import Any
 import quant_audit
 
 DEFAULT_MODEL = 'gemini-3.5-flash-lite'
+FREE_TIER_MODELS = ('gemini-3.5-flash-lite', 'gemini-3.1-flash-lite', 'gemini-helium')
+DEFAULT_MAX_DAILY_CALLS = 20
+DEFAULT_MAX_OUTPUT_TOKENS = 800
+QUOTA_ERROR_MARKERS = ('429', 'RESOURCE_EXHAUSTED', 'QUOTA', 'RATE_LIMIT', 'BILLING')
 
 SYSTEM_INSTRUCTION = (
     '你是資深量化交易與居家伺服器維運工程師。'
@@ -124,8 +129,74 @@ def collect_sanitized_telemetry(
     return payload
 
 
-def generate_summary(telemetry: dict[str, Any], *, model: str = DEFAULT_MODEL) -> str:
-    """Call Gemini Interactions API (`google-genai >= 3.8.0`) with zero local VRAM usage."""
+def _today_utc() -> str:
+    return datetime.now(timezone.utc).strftime('%Y-%m-%d')
+
+
+def _load_guard(guard_path: Path) -> dict[str, Any]:
+    today = _today_utc()
+    if guard_path.exists():
+        try:
+            data = json.loads(guard_path.read_text(encoding='utf-8'))
+            if isinstance(data, dict) and data.get('date_utc') == today:
+                return data
+        except Exception:
+            pass
+    return {'date_utc': today, 'calls_today': 0, 'halted_for_quota': False, 'last_reason': ''}
+
+
+def _save_guard(guard_path: Path, data: dict[str, Any]) -> None:
+    guard_path.parent.mkdir(parents=True, exist_ok=True)
+    guard_path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding='utf-8')
+
+
+def check_free_quota_guard(
+    guard_path: Path,
+    *,
+    model: str,
+    max_daily_calls: int = DEFAULT_MAX_DAILY_CALLS,
+    free_tier_only: bool = True,
+) -> dict[str, Any]:
+    """Fail closed before any API call if free-tier cap or quota latch was reached."""
+    if free_tier_only and model not in FREE_TIER_MODELS:
+        raise RuntimeError(
+            f'Blocked by free-tier guard: model "{model}" is not in free-tier allowlist {FREE_TIER_MODELS}.'
+        )
+    if max_daily_calls <= 0:
+        raise RuntimeError('Cloud AI summary is disabled (max_daily_calls <= 0).')
+    state = _load_guard(guard_path)
+    if state.get('halted_for_quota'):
+        raise RuntimeError(
+            f'Stopped by free-quota guard for UTC day {state["date_utc"]}: '
+            f'prior quota/429 stop latched ({state.get("last_reason")}). Zero extra charges incurred.'
+        )
+    if int(state.get('calls_today', 0)) >= max_daily_calls:
+        raise RuntimeError(
+            f'Stopped by free-quota guard: reached daily limit {state["calls_today"]}/{max_daily_calls} '
+            f'for UTC day {state["date_utc"]}. Zero extra charges incurred.'
+        )
+    return state
+
+
+def generate_summary(
+    telemetry: dict[str, Any],
+    *,
+    model: str = DEFAULT_MODEL,
+    guard_path: Path | None = None,
+    max_daily_calls: int = DEFAULT_MAX_DAILY_CALLS,
+    max_output_tokens: int = DEFAULT_MAX_OUTPUT_TOKENS,
+    free_tier_only: bool = True,
+) -> str:
+    """Call Gemini Interactions API (`google-genai >= 3.8.0`) with zero local VRAM usage
+    and strict fail-closed free-quota protection."""
+    state = None
+    if guard_path is not None:
+        state = check_free_quota_guard(
+            guard_path,
+            model=model,
+            max_daily_calls=max_daily_calls,
+            free_tier_only=free_tier_only,
+        )
     api_key = os.environ.get('GEMINI_API_KEY') or os.environ.get('GOOGLE_API_KEY')
     if not api_key:
         raise RuntimeError(
@@ -143,12 +214,30 @@ def generate_summary(telemetry: dict[str, Any], *, model: str = DEFAULT_MODEL) -
     prompt = '以下是最新去識別化系統遙測 JSON，請進行健康評估與優化建議：\n' + json.dumps(
         telemetry, ensure_ascii=False, indent=2
     )
-    interaction = client.interactions.create(
-        model=model,
-        system_instruction=SYSTEM_INSTRUCTION,
-        input=prompt,
-        store=False,
-    )
+    try:
+        interaction = client.interactions.create(
+            model=model,
+            system_instruction=SYSTEM_INSTRUCTION,
+            input=prompt,
+            generation_config={'max_output_tokens': int(max_output_tokens)},
+            store=False,
+        )
+    except Exception as exc:
+        msg = f'{type(exc).__name__}: {exc}'
+        if guard_path is not None and state is not None:
+            if any(marker in msg.upper() for marker in QUOTA_ERROR_MARKERS):
+                state['halted_for_quota'] = True
+                state['last_reason'] = msg[:160]
+                _save_guard(guard_path, state)
+                raise RuntimeError(
+                    'Free quota exhausted (429/quota response). Latched hard stop for today to prevent any paid overage.'
+                ) from exc
+        raise
+
+    if guard_path is not None and state is not None:
+        state['calls_today'] = int(state.get('calls_today', 0)) + 1
+        state['last_reason'] = 'ok'
+        _save_guard(guard_path, state)
     return interaction.output_text or ''
 
 
@@ -158,19 +247,39 @@ def main() -> int:
     parser.add_argument('--miner-log', type=Path, default=None)
     parser.add_argument('--router-dir', type=Path, default=None)
     parser.add_argument('--model', default=DEFAULT_MODEL)
+    parser.add_argument('--guard-file', type=Path, default=None, help='Path to daily free-quota guard JSON')
+    parser.add_argument('--max-daily-calls', type=int, default=DEFAULT_MAX_DAILY_CALLS)
+    parser.add_argument('--max-output-tokens', type=int, default=DEFAULT_MAX_OUTPUT_TOKENS)
+    parser.add_argument('--allow-paid-models', action='store_true', help='Disable free-tier model allowlist')
     parser.add_argument('--dry-run', action='store_true', help='Print sanitized payload without API call')
     args = parser.parse_args()
 
+    guard_path = args.guard_file or (args.run_dir.parent / 'gemini-usage-guard.json')
     telemetry = collect_sanitized_telemetry(
         args.run_dir,
         miner_log=args.miner_log,
         router_dir=args.router_dir,
     )
     if args.dry_run:
-        print(json.dumps({'dry_run': True, 'model': args.model, 'telemetry': telemetry}, ensure_ascii=False, indent=2))
+        guard_state = _load_guard(guard_path)
+        print(json.dumps({
+            'dry_run': True,
+            'model': args.model,
+            'free_tier_only': not args.allow_paid_models,
+            'max_daily_calls': args.max_daily_calls,
+            'guard_state': guard_state,
+            'telemetry': telemetry,
+        }, ensure_ascii=False, indent=2))
         return 0
 
-    print(generate_summary(telemetry, model=args.model))
+    print(generate_summary(
+        telemetry,
+        model=args.model,
+        guard_path=guard_path,
+        max_daily_calls=args.max_daily_calls,
+        max_output_tokens=args.max_output_tokens,
+        free_tier_only=not args.allow_paid_models,
+    ))
     return 0
 
 

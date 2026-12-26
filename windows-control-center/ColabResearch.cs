@@ -26,6 +26,9 @@ namespace Unified {
   public string DriveFolder="";
   public string DatasetExportPath="";
   public int MaxRowsPerPair=25000;
+  public int MaxDailyAiCalls=20;
+  public double MaxMonthlyCreditUsd=8.0;
+  public bool StopOnQuotaExhausted=true;
   public string Accelerator="T4 GPU";
   public string GeminiModel="gemini-3.5-flash-lite";
 
@@ -81,6 +84,10 @@ namespace Unified {
     throw new InvalidOperationException("資料集匯出路徑必須為有效的本機 .csv 檔案路徑。");
    if(MaxRowsPerPair<500 || MaxRowsPerPair>100000)
     throw new InvalidOperationException("每交易對匯出筆數須介於 500 至 100,000 之間。");
+   if(MaxDailyAiCalls<0 || MaxDailyAiCalls>500)
+    throw new InvalidOperationException("每日雲端 AI 上限次數須介於 0 至 500 之間。");
+   if(double.IsNaN(MaxMonthlyCreditUsd) || double.IsInfinity(MaxMonthlyCreditUsd) || MaxMonthlyCreditUsd<0 || MaxMonthlyCreditUsd>10.0)
+    throw new InvalidOperationException("每月贈送額度上限須介於 0 至 10.00 USD（不超過 Google AI Pro 贈送額度）。");
    if(!AllowedModels.Contains(GeminiModel))
     throw new InvalidOperationException("不支援的 Gemini 模型選擇。");
    if(!AllowedAccelerators.Contains(Accelerator))
@@ -97,6 +104,11 @@ namespace Unified {
    cfg.DatasetExportPath=string.IsNullOrWhiteSpace(path)?DefaultExportPath():path;
    int rows=(int)Math.Round(Data.Num(raw,"max_rows_per_pair",25000));
    cfg.MaxRowsPerPair=rows>=500 && rows<=100000?rows:25000;
+   int calls=(int)Math.Round(Data.Num(raw,"max_daily_ai_calls",20));
+   cfg.MaxDailyAiCalls=calls>=0 && calls<=500?calls:20;
+   double budget=Data.Num(raw,"max_monthly_credit_usd",8.0);
+   cfg.MaxMonthlyCreditUsd=budget>=0 && budget<=10.0?budget:8.0;
+   cfg.StopOnQuotaExhausted=Convert.ToBoolean(Data.Get(raw,"stop_on_quota_exhausted",true));
    string acc=Data.Text(raw,"accelerator","T4 GPU");
    cfg.Accelerator=AllowedAccelerators.Contains(acc)?acc:"T4 GPU";
    string model=Data.Text(raw,"gemini_model","gemini-3.5-flash-lite");
@@ -108,11 +120,14 @@ namespace Unified {
    Validate();
    // Never persist API keys into colab-settings.json; store only non-secret research parameters.
    Data.Save(SettingsPath(),new{
-    schema=1,
+    schema=2,
     notebook_url=NotebookUrl,
     drive_folder=DriveFolder,
     dataset_export_path=DatasetExportPath,
     max_rows_per_pair=MaxRowsPerPair,
+    max_daily_ai_calls=MaxDailyAiCalls,
+    max_monthly_credit_usd=MaxMonthlyCreditUsd,
+    stop_on_quota_exhausted=StopOnQuotaExhausted,
     accelerator=Accelerator,
     gemini_model=GeminiModel
    });
@@ -166,7 +181,8 @@ namespace Unified {
     if(!File.Exists(script))throw new FileNotFoundException("找不到雲端運維摘要腳本："+script);
     string runDir=Path.Combine(Data.Home,"runs","bigone-dual-live");
     string routerDir=Path.Combine(Data.Home,"runs","service-logs","router");
-    string args="\""+script+"\" --run-dir \""+runDir+"\" --router-dir \""+routerDir+"\" --model \""+cfg.GeminiModel+"\"";
+    string args="\""+script+"\" --run-dir \""+runDir+"\" --router-dir \""+routerDir+"\" --model \""+cfg.GeminiModel+"\" --max-daily-calls "+cfg.MaxDailyAiCalls;
+    if(!cfg.StopOnQuotaExhausted)args+=" --allow-paid-models";
     return RunPython(args,45000);
    });
   }

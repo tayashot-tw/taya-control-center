@@ -20,6 +20,9 @@ namespace Unified {static class NativeTests {
    DriveFolder="1ExampleDriveFolderId12345",
    DatasetExportPath=Path.Combine(temp,"runs","colab-export","sample.csv"),
    MaxRowsPerPair=15000,
+   MaxDailyAiCalls=15,
+   MaxMonthlyCreditUsd=8.0,
+   StopOnQuotaExhausted=true,
    Accelerator="L4 GPU",
    GeminiModel="gemini-3.5-flash-lite"
   };
@@ -27,7 +30,10 @@ namespace Unified {static class NativeTests {
   string raw=File.ReadAllText(ColabSettings.SettingsPath());
   Assert(raw.IndexOf("api_key",StringComparison.OrdinalIgnoreCase)<0,"colab settings must never store api_key");
   var loaded=ColabSettings.Load();
-  Assert(loaded.NotebookUrl==ok.NotebookUrl && loaded.DriveFolder==ok.DriveFolder && loaded.MaxRowsPerPair==15000 && loaded.Accelerator=="L4 GPU" && loaded.GeminiModel=="gemini-3.5-flash-lite","colab settings round-trip");
+  Assert(loaded.NotebookUrl==ok.NotebookUrl && loaded.DriveFolder==ok.DriveFolder && loaded.MaxRowsPerPair==15000 && loaded.MaxDailyAiCalls==15 && loaded.MaxMonthlyCreditUsd==8.0 && loaded.StopOnQuotaExhausted && loaded.Accelerator=="L4 GPU" && loaded.GeminiModel=="gemini-3.5-flash-lite","colab settings round-trip");
+  bool badBudget=false;
+  try{new ColabSettings{DatasetExportPath=ok.DatasetExportPath,MaxMonthlyCreditUsd=25.0}.Validate();}catch{badBudget=true;}
+  Assert(badBudget,"budget above included 10 USD credit rejected");
   foreach(var badUrl in new[]{"http://colab.research.google.com/drive/123","https://evil.example.com/nb","javascript:alert(1)","file:///C:/Windows/win.ini"}){
    bool failed=false;
    try{new ColabSettings{NotebookUrl=badUrl,DatasetExportPath=ok.DatasetExportPath}.Validate();}catch{failed=true;}
