@@ -285,14 +285,101 @@ class RiskControlsTest(unittest.TestCase):
         self.assertIsNone(pw)
         self.assertEqual(mw['risk_exit_status'], 'WIDE_SPREAD')
 
-        # -6.4% net (0.01875) normal spread -> triggers passive post_only STOP_LOSS!
+        # -6.4% net (0.01875) normal spread -> triggers slippage-capped marketable STOP_LOSS (never naked market)!
         p2, m2 = risk_controls.plan_risk_exit(
             'KAS-USDT', mem, D('500'), D('0.01875'), D('0.01880'), KAS_RULES, risk_controls.DEFAULT)
         self.assertIsNotNone(p2)
-        self.assertTrue(p2['post_only'])
-        self.assertEqual(p2['price'], '0.01880')
+        self.assertFalse(p2['post_only'])
+        self.assertFalse(p2['immediate_or_cancel'])
+        self.assertEqual(p2['type'], 'LIMIT')
+        self.assertEqual(p2['price'], '0.01872')  # floor(0.01875 * (1 - 0.0015), 5)
         self.assertEqual(m2['risk_reason'], 'STOP_LOSS')
         self.assertEqual(m2['risk_exit_status'], 'TRIGGERED_STOP_LOSS')
+        self.assertEqual(m2['order_style'], 'RISK_MARKETABLE_STOP_LOSS')
+
+    def test_r13_trailing_hysteresis_escalation_and_reprice_down(self):
+        # Exact 2026-12-27 morning KAS scenario: peak=0.02494, tp_anchor=0.02432, cost=13.0676 / 582.56798.
+        mem = {
+            'base': '582.56798', 'cost_basis_usdt': '13.0676072',
+            'tp_anchor_price': '0.02432', 'peak_bid_price': '0.02494',
+        }
+        # 1) Initial trigger at bid=0.02401 / ask=0.02410 (pb=3.73% >= 3.5%) -> passive post_only @ 0.02410
+        p0, m0 = risk_controls.plan_risk_exit(
+            'KAS-USDT', mem, D('582.56798'), D('0.02401'), D('0.02410'), KAS_RULES, risk_controls.DEFAULT,
+            pending_intent=None, now=1000.0)
+        self.assertIsNotNone(p0)
+        self.assertTrue(p0['post_only'])
+        self.assertEqual(p0['price'], '0.02410')
+
+        # 2) Tiny 1-tick bounce to bid=0.02407 (pb=3.49%, inside 2.5%-3.5% hysteresis band) -> stays TRIGGERED!
+        pending = {'payload': p0, 'remaining_amount': p0['amount'], 'risk_reason': 'TRAILING_PROFIT_LOCK', 'created': 1000.0}
+        p_hyst, m_hyst = risk_controls.plan_risk_exit(
+            'KAS-USDT', mem, D('582.56798'), D('0.02407'), D('0.02410'), KAS_RULES, risk_controls.DEFAULT,
+            pending_intent=pending, now=1020.0)
+        self.assertIsNotNone(p_hyst)
+        self.assertEqual(m_hyst['risk_exit_status'], 'TRIGGERED_TRAILING')
+
+        # 3) Ask drops from 0.02410 -> 0.02408 (even within 0.2% maker fee!) -> pending_policy MUST REPRICE DOWN!
+        p_down, _ = risk_controls.plan_risk_exit(
+            'KAS-USDT', mem, D('582.56798'), D('0.02401'), D('0.02408'), KAS_RULES, risk_controls.DEFAULT,
+            pending_intent=pending, now=1030.0)
+        self.assertEqual(p_down['price'], '0.02408')
+        dec_down = {'side': 'SELL', 'risk_reason': 'TRAILING_PROFIT_LOCK', 'maker_fee_rate': '0.002'}
+        self.assertEqual(trade_runner.pending_policy(pending, dec_down, p_down, 5), 'CANCEL')
+        self.assertEqual(dec_down['cancel_reason'], 'RISK_REPRICE_DOWN')
+
+        # 4) After >= 60s unfilled -> escalates to slippage-capped marketable limit (post_only=False)!
+        p_esc, m_esc = risk_controls.plan_risk_exit(
+            'KAS-USDT', mem, D('582.56798'), D('0.02401'), D('0.02410'), KAS_RULES, risk_controls.DEFAULT,
+            pending_intent=pending, now=1065.0)
+        self.assertIsNotNone(p_esc)
+        self.assertFalse(p_esc['post_only'])
+        self.assertEqual(p_esc['price'], '0.02397')  # floor(0.02401 * 0.9985, 5)
+        self.assertEqual(m_esc['order_style'], 'RISK_MARKETABLE_TRAILING_LOCK')
+        dec_esc = {'side': 'SELL', 'risk_reason': 'TRAILING_PROFIT_LOCK', 'maker_fee_rate': '0.002'}
+        self.assertEqual(trade_runner.pending_policy(pending, dec_esc, p_esc, 5), 'CANCEL')
+        self.assertEqual(dec_esc['cancel_reason'], 'RISK_ESCALATE_MARKETABLE')
+
+        # 5) Strong rebound to bid=0.02440 (pb=2.17% < 2.5%) -> clears trailing exit cleanly!
+        p_clr, m_clr = risk_controls.plan_risk_exit(
+            'KAS-USDT', mem, D('582.56798'), D('0.02440'), D('0.02445'), KAS_RULES, risk_controls.DEFAULT,
+            pending_intent=pending, now=1070.0)
+        self.assertIsNone(p_clr)
+        self.assertEqual(m_clr['risk_exit_status'], 'TRAILING_ARMED')
+
+    def test_r13_near_ask_sell_and_paxg_hourly_swing_mode(self):
+        paxg_rules = {
+            'name': 'PAXG-USDT', 'base_scale': 4, 'quote_scale': 2,
+            'min_quote_value': '1', 'max_quote_value': '500000',
+            'maker_fee_rate': '0.002', 'taker_fee_rate': '0.002',
+        }
+        # Quiet 1m bars (0.01% range, so 15m move << 0.52% cost), but sustained 4h gold swing (~+0.8%/4h)!
+        bars = [{'close': '3600.00', 'low': '3597.00'} for _ in range(61)]
+        hourly = [{'close': f'{3440 + i * 7.5:.2f}'} for i in range(25)]  # ~+30 USD / 4h (~+0.84%)
+        dec = {
+            'side': 'BUY', 'evidence_confidence': 0.9, 'directional_strength': 0.8,
+            'allocation_fraction': 0.5, 'limit_offset_bps': 10.0,
+        }
+        row, payload, meta = pf.rank(
+            dec, D('0'), D('18.0'), (D('3620.00'), D('3622.00'), D('500')),
+            paxg_rules, bars, total_equity=D('32.0'), risk_policy=risk_controls.DEFAULT, hourly_bars=hourly)
+        self.assertTrue(meta['swing_mode'])
+        self.assertTrue(row['eligible'])
+        self.assertIsNotNone(payload)
+        self.assertEqual(payload['side'], 'BID')
+
+        # Normal SELL even when short >= 0 must stay near ask (<= spread/2 + 5 bps), NOT 66 bps away!
+        sell_dec = {
+            'side': 'SELL', 'evidence_confidence': 0.8, 'directional_strength': 0.7,
+            'allocation_fraction': 0.5, 'limit_offset_bps': 60.0,
+        }
+        kas_bars = [{'close': f'{0.02400 + i * 0.000002:.6f}', 'low': f'{0.02398 + i * 0.000002:.6f}'} for i in range(61)]
+        srow, spayload, smeta = pf.rank(
+            sell_dec, D('500'), D('18.0'), (D('0.02410'), D('0.02416'), D('500')),
+            KAS_RULES, kas_bars, total_equity=D('32.0'), risk_policy=risk_controls.DEFAULT)
+        self.assertTrue(srow['eligible'])
+        self.assertLessEqual(smeta['effective_offset_bps'], 20.0)
+        self.assertLessEqual(decimal(spayload['price']), D('0.02418'))
 
     def test_pending_policy_cancels_cleared_trailing_and_stop_loss(self):
         tr_intent = {

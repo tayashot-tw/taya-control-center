@@ -62,7 +62,8 @@ class Journal:
                 if code in ('TREND_LOST','ABOVE_NET_CEILING','BELOW_REACH_FLOOR',
                             'RESIZE','REPRICE','SIDE_CHANGED',
                             'TP_BELOW_THRESHOLD','ABOVE_POSITION_CAP',
-                            'TRAILING_STOP_CLEARED','STOP_LOSS_RECOVERED'):
+                            'TRAILING_STOP_CLEARED','STOP_LOSS_RECOVERED',
+                            'RISK_ESCALATE_MARKETABLE','RISK_REPRICE_DOWN'):
                     detail['reason']=code
                 terminal=decision.get('cancel_final_state')
                 if (terminal in ('CANCELLED','CANCELED','FILLED','REJECTED')

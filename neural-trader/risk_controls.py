@@ -1,7 +1,8 @@
 """Pure position-cap, partial take-profit, trailing profit-lock, and stop-loss risk controls.
 
 Independent of the neural decoder. Invalid configuration fails closed.
-Never places market orders; all risk exits use passive post-only limit asks.
+Never places naked market orders; risk exits start as passive post-only asks and may
+escalate to slippage-capped marketable limits (stop-loss immediately, trailing/TP after timeout).
 """
 from decimal import Decimal, ROUND_UP
 import json
@@ -17,10 +18,13 @@ DEFAULT = {
     'take_profit_sell_fraction': '0.5',
     'trailing_arm_net_pct': '0.06',
     'trailing_drawdown_pct': '0.035',
+    'trailing_hysteresis_pct': '0.01',
     'trailing_min_net_pct': '0.01',
     'trailing_sell_fraction': '1.0',
     'stop_loss_net_pct': '0.06',
     'stop_loss_sell_fraction': '1.0',
+    'risk_escalate_seconds': 60,
+    'risk_max_slippage_pct': '0.0015',
 }
 
 
@@ -35,10 +39,13 @@ def validate(value):
     frac = Decimal(str(result['take_profit_sell_fraction']))
     trail_arm = Decimal(str(result['trailing_arm_net_pct']))
     trail_dd = Decimal(str(result['trailing_drawdown_pct']))
+    trail_hyst = Decimal(str(result['trailing_hysteresis_pct']))
     trail_min = Decimal(str(result['trailing_min_net_pct']))
     trail_frac = Decimal(str(result['trailing_sell_fraction']))
     sl_net = Decimal(str(result['stop_loss_net_pct']))
     sl_frac = Decimal(str(result['stop_loss_sell_fraction']))
+    esc_sec = int(result['risk_escalate_seconds'])
+    max_slip = Decimal(str(result['risk_max_slippage_pct']))
     if not cap.is_finite() or not D(0) <= cap <= D(1):
         raise ValueError('單幣倉位上限超出範圍（需介於 0–1）')
     if not tp.is_finite() or not D(0) <= tp <= D(5):
@@ -49,6 +56,10 @@ def validate(value):
         raise ValueError('移動止盈啟動門檻超出範圍（需介於 0–5）')
     if not trail_dd.is_finite() or not D(0) <= trail_dd < D(1):
         raise ValueError('移動止盈回撤門檻超出範圍（需介於 0–1）')
+    if trail_dd == 0:
+        trail_hyst = D(0)
+    if not trail_hyst.is_finite() or not D(0) <= trail_hyst <= trail_dd:
+        raise ValueError('移動止盈遲滯區間超出範圍（需介於 0 至回撤門檻）')
     if not trail_min.is_finite() or not D(0) <= trail_min <= D(5):
         raise ValueError('移動止盈最低淨利超出範圍（需介於 0–5）')
     if not trail_frac.is_finite() or not D(0) < trail_frac <= D(1):
@@ -57,6 +68,10 @@ def validate(value):
         raise ValueError('停損門檻超出範圍（需介於 0–1）')
     if not sl_frac.is_finite() or not D(0) < sl_frac <= D(1):
         raise ValueError('停損賣出比例超出範圍（需介於 0–1）')
+    if esc_sec < 0 or esc_sec > 3600:
+        raise ValueError('風控升格逾時秒數超出範圍（需介於 0–3600）')
+    if not max_slip.is_finite() or not D(0) <= max_slip <= D('0.02'):
+        raise ValueError('風控限價最大滑價保護超出範圍（需介於 0–0.02）')
     return {
         'enabled': result['enabled'],
         'max_position_fraction': str(cap),
@@ -64,10 +79,13 @@ def validate(value):
         'take_profit_sell_fraction': str(frac),
         'trailing_arm_net_pct': str(trail_arm),
         'trailing_drawdown_pct': str(trail_dd),
+        'trailing_hysteresis_pct': str(trail_hyst),
         'trailing_min_net_pct': str(trail_min),
         'trailing_sell_fraction': str(trail_frac),
         'stop_loss_net_pct': str(sl_net),
         'stop_loss_sell_fraction': str(sl_frac),
+        'risk_escalate_seconds': esc_sec,
+        'risk_max_slippage_pct': str(max_slip),
     }
 
 
@@ -216,10 +234,16 @@ def apply_position_cap(payload, base, bid, total_equity, rules, policy):
     return candidate, '', meta
 
 
-def _build_passive_ask(pair, base, bid, ask, rules, sell_frac):
-    """Build a passive post-only limit ASK with dust guard, or return (None, status)."""
-    tick = D(1).scaleb(-int(rules['quote_scale']))
-    price = max(tick, ask.quantize(tick, rounding=ROUND_UP))
+def _build_passive_ask(pair, base, bid, ask, rules, sell_frac, *, marketable=False, max_slippage_pct=D('0.0015')):
+    """Build a risk-exit limit ASK (passive post-only at ask, or slippage-capped marketable at bid)."""
+    q_scale = int(rules['quote_scale'])
+    tick = D(1).scaleb(-q_scale)
+    if marketable:
+        slip = max(D(0), min(D('0.02'), decimal(max_slippage_pct)))
+        raw_px = floor(bid * (1 - slip), q_scale)
+        price = max(tick, min(ask, raw_px))
+    else:
+        price = max(tick, ask.quantize(tick, rounding=ROUND_UP))
     reserve = fee_reserve(rules)
     min_quote = decimal(rules['min_quote_value'])
     max_quote = decimal(rules.get('max_quote_value', '100000'))
@@ -244,15 +268,25 @@ def _build_passive_ask(pair, base, bid, ask, rules, sell_frac):
         'price': str(price),
         'amount': str(target),
         'immediate_or_cancel': False,
-        'post_only': True,
+        'post_only': not marketable,
     }, rules)
     if not payload:
         return None, 'INVALID_ORDER'
     return payload, 'OK'
 
 
-def plan_take_profit(pair, memory, base, bid, ask, rules, policy):
-    """Build a passive post-only partial SELL when net gain exceeds threshold."""
+def _should_escalate(pending_intent, risk_reason, now, policy):
+    if not pending_intent or pending_intent.get('risk_reason') != risk_reason:
+        return False
+    esc_sec = int(policy.get('risk_escalate_seconds', DEFAULT['risk_escalate_seconds']))
+    created = pending_intent.get('created')
+    if now is None or created is None:
+        return False
+    return (float(now) - float(created)) >= esc_sec
+
+
+def plan_take_profit(pair, memory, base, bid, ask, rules, policy, *, pending_intent=None, now=None):
+    """Build a passive (or timeout-escalated slippage-capped) partial SELL when net gain exceeds threshold."""
     meta = {
         'tp_status': 'DISABLED',
         'tp_net_gain_pct': None,
@@ -296,7 +330,10 @@ def plan_take_profit(pair, memory, base, bid, ask, rules, policy):
         meta['tp_status'] = 'BELOW_TARGET'
         return None, meta
 
-    payload, status = _build_passive_ask(pair, base, bid, ask, rules, sell_frac)
+    marketable = _should_escalate(pending_intent, 'PARTIAL_TAKE_PROFIT', now, policy)
+    max_slip = decimal(policy.get('risk_max_slippage_pct', DEFAULT['risk_max_slippage_pct']))
+    payload, status = _build_passive_ask(
+        pair, base, bid, ask, rules, sell_frac, marketable=marketable, max_slippage_pct=max_slip)
     if not payload:
         meta['tp_status'] = status
         return None, meta
@@ -307,20 +344,21 @@ def plan_take_profit(pair, memory, base, bid, ask, rules, policy):
         proposed_price=payload['price'],
         proposed_amount=payload['amount'],
         proposed_quote_usdt=str(decimal(payload['price']) * decimal(payload['amount'])),
-        order_style='RISK_POST_ONLY_TAKE_PROFIT',
+        order_style='RISK_MARKETABLE_TAKE_PROFIT' if marketable else 'RISK_POST_ONLY_TAKE_PROFIT',
         order_lifetime='UNTIL_NEXT_DECISION',
     )
     return payload, meta
 
 
-def plan_risk_exit(pair, memory, base, bid, ask, rules, policy):
-    """Unified passive risk exit planner:
-    1. Partial take-profit (when net gain vs max(avg_entry, tp_anchor) >= take_profit_net_pct)
-    2. Trailing profit lock (when peak net >= trailing_arm_net_pct, pullback >= trailing_drawdown_pct,
-       and current net >= trailing_min_net_pct)
-    3. Hard stop-loss (when current net <= -stop_loss_net_pct)
+def plan_risk_exit(pair, memory, base, bid, ask, rules, policy, *, pending_intent=None, now=None):
+    """Unified risk exit planner (R13):
+    1. Partial take-profit (starts passive, escalates to slippage-capped marketable after timeout)
+    2. Trailing profit lock (with hysteresis band to prevent boundary cancel/requeue churn,
+       and slippage-capped marketable escalation after timeout)
+    3. Hard stop-loss (immediate slippage-capped marketable limit, never a naked market order)
     """
-    tp_payload, meta = plan_take_profit(pair, memory, base, bid, ask, rules, policy)
+    tp_payload, meta = plan_take_profit(
+        pair, memory, base, bid, ask, rules, policy, pending_intent=pending_intent, now=now)
     meta.setdefault('risk_peak_bid', None)
     meta.setdefault('risk_peak_net_pct', None)
     meta.setdefault('risk_pullback_pct', None)
@@ -366,14 +404,21 @@ def plan_risk_exit(pair, memory, base, bid, ask, rules, policy):
         risk_curr_net_pct=round(float(curr_net * 100), 4),
     )
 
+    max_slip = decimal(policy.get('risk_max_slippage_pct', DEFAULT['risk_max_slippage_pct']))
     trail_arm = decimal(policy.get('trailing_arm_net_pct', '0'))
     trail_dd = decimal(policy.get('trailing_drawdown_pct', '0'))
+    trail_hyst = decimal(policy.get('trailing_hysteresis_pct', DEFAULT['trailing_hysteresis_pct']))
     trail_min = decimal(policy.get('trailing_min_net_pct', '0'))
     trail_frac = decimal(policy.get('trailing_sell_fraction', '1.0'))
+    active_trailing = bool(pending_intent and pending_intent.get('risk_reason') == 'TRAILING_PROFIT_LOCK')
+    effective_dd = max(D(0), trail_dd - trail_hyst) if active_trailing else trail_dd
     if trail_arm > 0 and trail_dd > 0 and peak_net >= trail_arm:
         meta['risk_exit_status'] = 'TRAILING_ARMED'
-        if pullback >= trail_dd and curr_net >= trail_min:
-            payload, status = _build_passive_ask(pair, base_d, bid_d, ask_d, rules, trail_frac)
+        if pullback >= effective_dd and curr_net >= trail_min:
+            marketable = _should_escalate(pending_intent, 'TRAILING_PROFIT_LOCK', now, policy)
+            payload, status = _build_passive_ask(
+                pair, base_d, bid_d, ask_d, rules, trail_frac,
+                marketable=marketable, max_slippage_pct=max_slip)
             if payload is not None:
                 meta.update(
                     risk_exit_status='TRIGGERED_TRAILING',
@@ -381,7 +426,7 @@ def plan_risk_exit(pair, memory, base, bid, ask, rules, policy):
                     proposed_price=payload['price'],
                     proposed_amount=payload['amount'],
                     proposed_quote_usdt=str(decimal(payload['price']) * decimal(payload['amount'])),
-                    order_style='RISK_POST_ONLY_TRAILING_LOCK',
+                    order_style='RISK_MARKETABLE_TRAILING_LOCK' if marketable else 'RISK_POST_ONLY_TRAILING_LOCK',
                     order_lifetime='UNTIL_NEXT_DECISION',
                 )
                 return payload, meta
@@ -390,7 +435,10 @@ def plan_risk_exit(pair, memory, base, bid, ask, rules, policy):
     sl_net = decimal(policy.get('stop_loss_net_pct', '0'))
     sl_frac = decimal(policy.get('stop_loss_sell_fraction', '1.0'))
     if sl_net > 0 and curr_net <= -sl_net:
-        payload, status = _build_passive_ask(pair, base_d, bid_d, ask_d, rules, sl_frac)
+        # Stop-loss uses immediate slippage-capped marketable limit so crashes never strand a passive ask.
+        payload, status = _build_passive_ask(
+            pair, base_d, bid_d, ask_d, rules, sl_frac,
+            marketable=True, max_slippage_pct=max_slip)
         if payload is not None:
             meta.update(
                 risk_exit_status='TRIGGERED_STOP_LOSS',
@@ -398,7 +446,7 @@ def plan_risk_exit(pair, memory, base, bid, ask, rules, policy):
                 proposed_price=payload['price'],
                 proposed_amount=payload['amount'],
                 proposed_quote_usdt=str(decimal(payload['price']) * decimal(payload['amount'])),
-                order_style='RISK_POST_ONLY_STOP_LOSS',
+                order_style='RISK_MARKETABLE_STOP_LOSS',
                 order_lifetime='UNTIL_NEXT_DECISION',
             )
             return payload, meta

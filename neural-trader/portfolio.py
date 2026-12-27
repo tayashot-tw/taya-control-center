@@ -118,7 +118,7 @@ def bid_window(bid, tick, cap, floor5, drop):
                 window_gap_ticks=max(0,int((low-high)/tick)))
 
 
-def rank(decision,base,cash,quote,rules,bars,*,total_equity=None,risk_policy=None):
+def rank(decision,base,cash,quote,rules,bars,*,total_equity=None,risk_policy=None,hourly_bars=None):
     """Compare a historical movement proxy with crossing and two-sided fees.
     Never veto a neural sell due to negative momentum or a sunk entry fee.
     """
@@ -145,6 +145,21 @@ def rank(decision,base,cash,quote,rules,bars,*,total_equity=None,risk_policy=Non
     # A scenario, not a predicted fill. Never count a decline as upside.
     # Cap the 5m/15m continuation by typical magnitude and confidence.
     upside=max(D(0),min(short,quarter,move))*strength
+    swing_mode=False
+    h1_ret=None
+    h4_ret=None
+    if (side=='BUY' and move<cost and hourly_bars and len(hourly_bars)>=13):
+        h_closes=[decimal(c['close']) for c in hourly_bars[-25:]]
+        if len(h_closes)>=13 and min(h_closes)>0:
+            h1_ret=h_closes[-1]/h_closes[-2]-1
+            h4_ret=h_closes[-1]/h_closes[-5]-1
+            h4_changes=[y/x-1 for x,y in zip(h_closes,h_closes[4:])]
+            h4_move=median(map(abs,h4_changes))
+            if h1_ret>0 and h4_ret>0 and short>=-D('0.0015'):
+                swing_upside=max(D(0),min(h4_ret,h4_move))*strength
+                if swing_upside>upside:
+                    upside=swing_upside
+                    swing_mode=True
     scenario_bid=b*(1+upside)
     after_fees=(1-maker)*(1-max(maker,taker))
     tick=D(1).scaleb(-int(rules['quote_scale']))
@@ -156,9 +171,13 @@ def rank(decision,base,cash,quote,rules,bars,*,total_equity=None,risk_policy=Non
         ceiling=min(b,scenario_bid*after_fees-tick)
         required=max(D('.5'),(1-ceiling/mid)*10000)
         adjusted['limit_offset_bps']=min(decimal(decision['limit_offset_bps']),required)
-    elif side=='SELL' and short<0:
-        # A neural sell may join the ask on weakness; never cross the book.
-        adjusted['limit_offset_bps']=D('.5') if quarter<=0 else max(D('.5'),decimal(decision['limit_offset_bps'])/2)
+    elif side=='SELL':
+        # Keep passive neural sells near the ask (<= +5 bps behind ask) instead of 40-66 bps away.
+        near_ask_bps=max(D('.5'),spread*D('5000')+D('5'))
+        if short<0:
+            adjusted['limit_offset_bps']=D('.5') if quarter<=0 else min(near_ask_bps,max(D('.5'),decimal(decision['limit_offset_bps'])/2))
+        else:
+            adjusted['limit_offset_bps']=min(decimal(decision['limit_offset_bps']),near_ask_bps)
     payload,meta=neural_plan(adjusted,base,cash,b,a,rules,buy_depth=depth)
     cap_why=''
     if payload and side=='BUY' and risk_policy and total_equity is not None:
@@ -200,6 +219,9 @@ def rank(decision,base,cash,quote,rules,bars,*,total_equity=None,risk_policy=Non
             meta.update(minute_p90_pct=round(float(drop*100),6),
                         outside_minute=b-entry>b*drop+tick)
     meta.update(short_return_pct=round(float(short*100),5),quarter_return_pct=round(float(quarter*100),5),
+                swing_mode=swing_mode,
+                h1_return_pct=round(float(h1_ret*100),5) if h1_ret is not None else None,
+                h4_return_pct=round(float(h4_ret*100),5) if h4_ret is not None else None,
                 effective_offset_bps=float(adjusted['limit_offset_bps']) if side in ('BUY','SELL') else None,
                 net_room_pct=round(float(edge*100),5) if room is not None else None,
                 scenario_bid=str(scenario_bid) if room is not None else None,
@@ -213,7 +235,7 @@ def rank(decision,base,cash,quote,rules,bars,*,total_equity=None,risk_policy=Non
     elif cap_why:why=cap_why
     elif not payload:why='未達最低額或餘額不足'
     elif depth<decimal(payload['amount'])*decimal(payload['price']):why='一檔深度不足'
-    elif side=='BUY' and (short<=0 or quarter<=0):why='5 分鐘與 15 分鐘走勢未同步轉強'
+    elif side=='BUY' and not swing_mode and (short<=0 or quarter<=0):why='5 分鐘與 15 分鐘走勢未同步轉強'
     elif side=='BUY' and (upside<=0 or room is None or room<tick):why='限價扣除雙邊費用後不足一個價位'
     elif repeated:why='近期訊號偏買，本次買入強度未超過中位數'
     elif distant:

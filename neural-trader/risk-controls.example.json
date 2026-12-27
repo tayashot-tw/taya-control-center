@@ -1,7 +1,15 @@
 {
-  "enabled": true,
-  "max_position_fraction": "0.65",
-  "take_profit_net_pct": "0.03",
-  "take_profit_sell_fraction": "0.5",
-  "note": "Copy to runs/risk-controls.json; hot-reloaded on each decision cycle."
+    "enabled":  true,
+    "max_position_fraction":  "0.65",
+    "take_profit_net_pct":  "0.03",
+    "take_profit_sell_fraction":  "0.5",
+    "trailing_arm_net_pct":  "0.06",
+    "trailing_drawdown_pct":  "0.035",
+    "trailing_hysteresis_pct":  "0.01",
+    "trailing_min_net_pct":  "0.01",
+    "trailing_sell_fraction":  "1.0",
+    "stop_loss_net_pct":  "0.06",
+    "stop_loss_sell_fraction":  "1.0",
+    "risk_escalate_seconds":  60,
+    "risk_max_slippage_pct":  "0.0015"
 }

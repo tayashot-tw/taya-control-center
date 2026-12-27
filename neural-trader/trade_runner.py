@@ -16,7 +16,7 @@ from bigone_client import BigONE, D, PAIR, decimal, plan, neural_plan, neural_tr
 from bigone_client import MarketClockUnavailable, MarketDataUnavailable
 import entry_quality
 import risk_controls
-WORKER_REVISION = '2.5.0-r12-risk'
+WORKER_REVISION = '2.5.0-r13-exec'
 from external_markets import ExternalMarkets
 from neural_policy import inventory_mode
 from reward_signal import reward_signal
@@ -638,6 +638,12 @@ def pending_policy(intent,decision,payload,quote_scale=None):
                 'STOP_LOSS': 'STOP_LOSS_RECOVERED',
             }[intent['risk_reason']]
             return 'CANCEL'
+        if bool(previous.get('post_only')) != bool(payload.get('post_only')):
+            decision['cancel_reason'] = 'RISK_ESCALATE_MARKETABLE'
+            return 'CANCEL'
+        if decimal(payload['price']) < decimal(previous['price']):
+            decision['cancel_reason'] = 'RISK_REPRICE_DOWN'
+            return 'CANCEL'
     if previous['side']=='BID' and decision.get('position_cap_veto'):
         decision['cancel_reason']='ABOVE_POSITION_CAP'
         return 'CANCEL'
@@ -854,6 +860,7 @@ class MultiEngine:
                    taker_fee_rate=str(rules['taker_fee_rate']))
             row,_,_=pf.rank(d,base,cash,quote,rules,candles)
             row.update(enabled=True,holding=str(base),bid=str(b),reason='價差超過 1%，跳過推論及學習')
+            getattr(self,'_last_hourly',{})[p]=hourly
             return row,d,candles
         brain=self.brain[p]
         memory=pf.track(state,p)
@@ -890,9 +897,13 @@ class MultiEngine:
             risk_controls.update_position_peak(memory,full_base,b)
             owner.save()
         row,payload,meta=pf.rank(d,base,cash,quote,rules,candles,
-                                 total_equity=total_equity,risk_policy=risk_policy)
+                                 total_equity=total_equity,risk_policy=risk_policy,hourly_bars=hourly)
         d.update(meta)
-        tp_payload,tp_meta=risk_controls.plan_risk_exit(p,memory,full_base,b,a,rules,risk_policy)
+        active_pending=(state.get('pending')
+                        if owner is self.ledger and state.get('pending')
+                        and state['pending']['payload'].get('asset_pair_name')==p else None)
+        tp_payload,tp_meta=risk_controls.plan_risk_exit(
+            p,memory,full_base,b,a,rules,risk_policy,pending_intent=active_pending,now=time.time())
         d.update(tp_meta)
         if tp_payload is not None and owner is self.ledger:
             d['raw_neural_side']=d.get('side')
@@ -901,6 +912,9 @@ class MultiEngine:
             edge_val=tp_meta['tp_net_gain_pct'] if tp_meta['risk_reason']=='PARTIAL_TAKE_PROFIT' else tp_meta.get('risk_curr_net_pct',0.0)
             row.update(side='SELL',eligible=True,reason='',edge_pct=edge_val)
         row.update(enabled=owner is self.ledger,holding=str(full_base),bid=str(b))
+        if not hasattr(self,'_last_hourly'):
+            self._last_hourly={}
+        self._last_hourly[p]=hourly
         return row,d,candles
 
     def decide(self,started,deadline):
@@ -924,6 +938,8 @@ class MultiEngine:
             markets={p:client.rules(p).copy() for p in ledger.enabled}
             rates={p:client.trading_fees(p) for p in ledger.enabled} if ledger.live else {}
         rows,signals,bars={},{},{}
+        if not hasattr(self,'_last_hourly'):
+            self._last_hourly={}
         for p,rules in markets.items():
             if rules.get('name')!=p:
                 raise RuntimeError('交易所幣別與規格不符')
@@ -972,8 +988,11 @@ class MultiEngine:
                 focus_mem=pf.track(state,focus)
                 focus_base=ledger.inventory(focus)[0]
                 risk_controls.update_position_peak(focus_mem,focus_base,bid)
+                focus_pending=(state['pending']
+                               if state.get('pending') and state['pending']['payload'].get('asset_pair_name')==focus else None)
                 tp_payload,tp_meta=risk_controls.plan_risk_exit(
-                    focus,focus_mem,focus_base,bid,ask,rules,risk_policy)
+                    focus,focus_mem,focus_base,bid,ask,rules,risk_policy,
+                    pending_intent=focus_pending,now=time.time())
                 d.update(tp_meta)
                 if tp_payload is not None:
                     d['side']='SELL'
@@ -988,7 +1007,8 @@ class MultiEngine:
                 meta={}
             else:
                 latest,payload,meta=pf.rank(d,*ledger.inventory(focus),quote,rules,bars[focus],
-                                            total_equity=equity,risk_policy=risk_policy)
+                                            total_equity=equity,risk_policy=risk_policy,
+                                            hourly_bars=getattr(self,'_last_hourly',{}).get(focus))
             rows[focus].update(latest)
             d.update(meta)
             d.update(review_bid=str(bid),review_ask=str(ask))
@@ -1007,8 +1027,9 @@ class MultiEngine:
                     note='保留原掛單，等待下輪核對'
             elif action=='CANCEL':
                 remaining(deadline)
-                previous=state['pending']['payload']
-                filled=decimal(state['pending'].get('filled_amount','0'))
+                cancelled_intent=dict(state['pending'])
+                previous=cancelled_intent['payload']
+                filled=decimal(cancelled_intent.get('filled_amount','0'))
                 cancel_pending(client,ledger)
                 verified=state.get('last_order') or {}
                 record_cancel(state,d,previous,verified,started)
@@ -1026,8 +1047,12 @@ class MultiEngine:
                         focus_mem=pf.track(state,focus)
                         focus_base=ledger.inventory(focus)[0]
                         risk_controls.update_position_peak(focus_mem,focus_base,bid)
+                        carry_intent=(cancelled_intent
+                                      if d.get('cancel_reason') in ('RISK_ESCALATE_MARKETABLE','RISK_REPRICE_DOWN')
+                                      else None)
                         tp_payload,tp_meta=risk_controls.plan_risk_exit(
-                            focus,focus_mem,focus_base,bid,ask,rules,risk_policy)
+                            focus,focus_mem,focus_base,bid,ask,rules,risk_policy,
+                            pending_intent=carry_intent,now=time.time())
                         d.update(tp_meta)
                         payload=tp_payload
                         if tp_payload is not None:
@@ -1040,7 +1065,8 @@ class MultiEngine:
                         meta={}
                     else:
                         latest,payload,meta=pf.rank(d,*ledger.inventory(focus),quote,rules,bars[focus],
-                                                    total_equity=equity,risk_policy=risk_policy)
+                                                    total_equity=equity,risk_policy=risk_policy,
+                                                    hourly_bars=getattr(self,'_last_hourly',{}).get(focus))
                     d.update(meta)
                     d.update(review_bid=str(bid),review_ask=str(ask))
                     hold=replacement_hold(previous,filled,verified,payload)

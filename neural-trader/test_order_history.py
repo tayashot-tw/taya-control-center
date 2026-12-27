@@ -61,7 +61,7 @@ class OrderHistoryTest(unittest.TestCase):
         self.assertEqual(len(self.read()),40)
 
     def test_records_r12_risk_cancel_reasons(self):
-        for code in ('TP_BELOW_THRESHOLD', 'ABOVE_POSITION_CAP', 'TRAILING_STOP_CLEARED', 'STOP_LOSS_RECOVERED'):
+        for code in ('TP_BELOW_THRESHOLD', 'ABOVE_POSITION_CAP', 'TRAILING_STOP_CLEARED', 'STOP_LOSS_RECOVERED', 'RISK_ESCALATE_MARKETABLE', 'RISK_REPRICE_DOWN'):
             self.append('NEW', '0.02400', pair='KAS-USDT')
             ev = dict(time='2026-12-26T05:00:00+00:00', pair='KAS-USDT', live=True,
                       capital_epoch=3, order=None,
