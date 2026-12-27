@@ -18,6 +18,7 @@ D = Decimal
 PAIR = 'PAXG-USDT'
 SOURCE_PAIR = 'PEARL-USDT'
 PAIRS = (PAIR,'KAS-USDT')
+ACTIVE_PAIRS = ('KAS-USDT',)
 
 
 def asset(pair):

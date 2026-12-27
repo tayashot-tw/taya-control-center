@@ -8,10 +8,10 @@ h1,h2{margin:0;font-weight:700}h1{font-size:44px;letter-spacing:6px}h1 span{font
 #health{margin-left:auto;color:#8ae4ca}#health.warn,.warn{color:#ffc088}
 time,small,footer,.neural .line span,.detail,.rates,#phase{color:#aabbd5}
 time{font-size:22px}small,footer{font-size:19px}
-.markets,.layout,aside{display:grid;gap:22px}.markets{grid-template-columns:1fr 1fr;margin-bottom:22px}
+.markets,.layout,aside{display:grid;gap:22px}.markets{grid-template-columns:1fr;margin-bottom:22px}
 article{background:#101a2b;border:1px solid #2b3b53;border-radius:20px;padding:25px 30px}
 .market{height:304px;display:flex;flex-direction:column;justify-content:space-between;border-top:4px solid var(--accent)}
-#PAXG{--accent:#f6cc76}#KAS{--accent:#6bdcc8}
+#KAS{--accent:#6bdcc8}
 .market h2{color:var(--accent);font-size:38px;letter-spacing:1px}
 .market h2 span{font-size:23px;color:#9cacc7}
 .market .line>div{display:flex;flex-direction:column;gap:3px;min-width:220px}

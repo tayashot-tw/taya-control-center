@@ -2,7 +2,7 @@
 'use strict';
 const $ = id => document.getElementById(id);
 const mode = new URLSearchParams(location.search).get('mode') === 'paper' ? 'paper' : 'live';
-const assets = ['PAXG','KAS'];
+const assets = ['KAS'];
 const names = ['視網膜','視覺中繼','KC','左 DNp20','右 DNp20','Gate','PAM11','PPL101'];
 const phases = {starting:'啟動檢查',loading_brain:'載入神經圖',waiting:'等待下輪決策',waiting_order:'保留限價委託',computing:'神經推論中',ordering:'核對委託',profit_exit:'退出程序',reconciling:'核對狀態',halted:'程序已停止',stopped:'程序已停止',error:'程序異常',network_wait:'等待網路',reconnecting:'重新連線',decision_timeout:'決策逾時'};
 const now = () => Date.now()/1000;
@@ -96,7 +96,7 @@ function clock(){
   $('clock').textContent=taipei.format(Date.now())+'  TAIPEI';
   const d=stream, online=connected && recent(lastReply,8), alive=online && recent(d?.heartbeat);
   const ok=displayMarkets(alive);
-  $('health').textContent=!online?'監測連線中斷':!alive?'交易心跳已過期':!ok?'部分資料待更新':'雙幣資料已連線';
+  $('health').textContent=!online?'監測連線中斷':!alive?'交易心跳已過期':!ok?'部分資料待更新':'KAS 資料已連線';
   $('health').className=ok?'':'warn';
   const latest=d?.activity?.at(-1);
   $('activity-age').textContent=latest?fmt(Math.max(0,now()-latest.observed_at),0)+' 秒前 · 實測':'暫無紀錄';

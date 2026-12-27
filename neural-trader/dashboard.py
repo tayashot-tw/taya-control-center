@@ -16,7 +16,7 @@ from urllib.parse import urlsplit,parse_qs
 import webbrowser
 from decimal import InvalidOperation
 
-from bigone_client import BigONE, decimal, PAIR, PAIRS, asset
+from bigone_client import BigONE, decimal, PAIR, PAIRS, ACTIVE_PAIRS, asset
 import portfolio as pf
 import pearlhash_status
 from neural_activity import read_activity
@@ -117,7 +117,7 @@ def verify_connection(key,secret):
     elif account['PAXG']['total']==0 and account['USDT']['total']==0 and account.get('PEARL',{}).get('free',0)==0:
         issues.append('尚無可分配策略資金，停止，不能啟動交易')
     elif not request:
-        issues.append('首次啟動請先在程式手動登記 PAXG／USDT 策略本金')
+        issues.append('首次啟動請先在程式手動登記 USDT 策略本金')
     if funding_pending:
         try:capital.validate_allocation(state,request,account)
         except ValueError as exc:issues.append(str(exc))
@@ -314,23 +314,26 @@ def snapshot(mode):
     directory = ROOT/'runs'/('bigone-dual-live' if mode=='live' else 'bigone-dual-paper')
     state = read_json(directory/'state.json')
     runtime = read_json(directory/'runtime.json')
-    pair=(state or {}).get('focus',PAIR)
-    if pair not in PAIRS:pair=PAIR
+    active=list(ACTIVE_PAIRS)
+    if state and pf.quantity(state,PAIR)>0 and PAIR not in active:
+        active=[PAIR,*active]
+    pair=(state or {}).get('focus',active[0])
+    if pair not in active:pair=active[0]
     if runtime:
-        runtime['detail']='PAXG + KAS · '+runtime.get('detail','')
+        runtime['detail']=' + '.join(asset(p) for p in active)+' · '+runtime.get('detail','')
     with CACHE_LOCK:
         prices={PAIR:dict(CACHE),'KAS-USDT':dict(KAS_CACHE)}
     market=dict(prices[pair])
     positions={asset(p):str(pf.quantity(state,p)) if state else '0' for p in PAIRS}
     comparison={}
     for p,row in ((state or {}).get('comparison') or {}).items():
-        if p in PAIRS:
+        if p in active:
             comparison[p]={k:row.get(k) for k in ('side','spread_pct','cost_pct','move_pct','edge_pct',
                                                     'minimum','reason','eligible','depth_usdt')}
             comparison[p].update(pair_readout(directory,p,state))
-    dual={'positions':positions,'rows':comparison,'time':(state or {}).get('comparison_time'),
+    dual={'active_pairs':active,'positions':positions,'rows':comparison,'time':(state or {}).get('comparison_time'),
           'order_history':recent_orders(directory,mode=='live'),
-          'quotes':{p:dual_quote(prices[p]) for p in PAIRS},
+          'quotes':{p:dual_quote(prices[p]) for p in active},
           'interval':(state or {}).get('decision_interval_seconds'),
           'order_pair':(((state or {}).get('pending') or {}).get('payload') or {}).get('asset_pair_name'),
           'note':(state or {}).get('last_execution_note'),'focus':pair}
@@ -542,7 +545,7 @@ def main():
         if not args.no_browser:
             webbrowser.open(url)
         return
-    for pair in PAIRS:
+    for pair in ACTIVE_PAIRS:
         threading.Thread(target=refresh_market,args=(pair,),daemon=True).start()
     threading.Thread(target=pearlhash_status.refresh_loop,daemon=True).start()
     print('本機交易控制台：'+url,flush=True)

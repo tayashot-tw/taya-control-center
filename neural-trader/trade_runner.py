@@ -16,7 +16,7 @@ from bigone_client import BigONE, D, PAIR, decimal, plan, neural_plan, neural_tr
 from bigone_client import MarketClockUnavailable, MarketDataUnavailable
 import entry_quality
 import risk_controls
-WORKER_REVISION = '2.5.0-r13-exec'
+WORKER_REVISION = '2.5.0-r14-kas-only'
 from external_markets import ExternalMarkets
 from neural_policy import inventory_mode
 from reward_signal import reward_signal
@@ -24,7 +24,7 @@ import stop_policy
 import capital
 import fill_memory
 import portfolio as pf
-from bigone_client import PAIRS,asset
+from bigone_client import ACTIVE_PAIRS,PAIRS,asset
 from strategy_update import StrategyUpdates
 from decision_context import DecisionDeadlineExceeded, remaining, recent_execution
 
@@ -205,12 +205,15 @@ class Ledger:
 
     def marks(self,client):
         held=pf.held(self.state)
-        self.bids={p:pf.confirmed_mark(client,p)[0] for p in held if p!=PAIR}
-        return pf.confirmed_mark(client,PAIR) if PAIR in held else client.ticker()
+        primary=PAIR if (PAIR in self.enabled or PAIR in held) else self.enabled[0]
+        self.bids={p:pf.confirmed_mark(client,p)[0] for p in held if p!=primary}
+        bid,ask=pf.confirmed_mark(client,primary) if primary in held else (client.ticker() if primary==PAIR else client.ticker(primary))
+        self.bids[primary]=bid
+        return bid,ask
 
-    def stop_reason(self,bid,minimum):
+    def stop_reason(self,bid,minimum,pair=PAIR):
         base,cash = self.inventory()
-        self.bids[PAIR]=bid
+        self.bids[pair]=bid
         equity=pf.value(self.state,self.bids)
         if equity <= 0:
             return 'capital_exhausted'
@@ -947,7 +950,7 @@ class MultiEngine:
             fees=rates[p] if owner.live else PAPER_FEES.copy()
             rules.update(fees)
             owner.state.setdefault('rates',{})[p]=fees
-            if p==PAIR:
+            if p==PAIR or len(ledger.enabled)==1:
                 state['trading_fees']=fees
             ledger.minimums[p]=decimal(rules['min_quote_value'])
             rows[p],signals[p],bars[p]=self.analyze(p,rules,strategy,available,deadline,
@@ -965,8 +968,9 @@ class MultiEngine:
             raise MarketClockUnavailable('計算期間已收盤，略過舊訊號')
         if ledger.live and state['pending']:
             reconcile(client,ledger,cancel_open=False)
-        paxg_bid,_=ledger.marks(client)
-        reason=ledger.stop_reason(paxg_bid,ledger.minimums[focus])
+        mark_pair=PAIR if (PAIR in ledger.enabled or PAIR in pf.held(state)) else ledger.enabled[0]
+        mark_bid,_=ledger.marks(client)
+        reason=ledger.stop_reason(mark_bid,ledger.minimums[focus],pair=mark_pair)
         if reason:
             handle_stop(reason,client,ledger,markets[focus])
             return False
@@ -1075,8 +1079,9 @@ class MultiEngine:
                     latest.update(eligible=False,reason=hold)
                 rows[focus].update(latest)
                 note='已核對撤單結果'
-                paxg_bid,_=ledger.marks(client)
-                reason=ledger.stop_reason(paxg_bid,ledger.minimums[focus])
+                mark_pair=PAIR if (PAIR in ledger.enabled or PAIR in pf.held(state)) else ledger.enabled[0]
+                mark_bid,_=ledger.marks(client)
+                reason=ledger.stop_reason(mark_bid,ledger.minimums[focus],pair=mark_pair)
                 if reason:
                     handle_stop(reason,client,ledger,markets[focus])
                     return False
@@ -1190,19 +1195,20 @@ def main():
         parser.error('stdin credentials 僅供 UI 實盤啟動使用')
     if args.check:
         client = BigONE()
-        rules = client.rules()
-        bid,ask = client.ticker()
-        candles = client.candles()
-        daily=client.candles('DAY1')
-        m15,h1=client.candles('MIN15'),client.candles('HOUR1')
+        primary = ACTIVE_PAIRS[0]
+        rules = client.rules(primary)
+        bid,ask = client.ticker(primary)
+        candles = client.candles(pair=primary)
+        daily=client.candles('DAY1',primary)
+        m15,h1=client.candles('MIN15',primary),client.candles('HOUR1',primary)
         public={}
-        for p in PAIRS:
+        for p in ACTIVE_PAIRS:
             market=client.rules(p)
             buy,sell,depth=pf.book(client,p)
             public[p]={'minimum_usdt':market['min_quote_value'],'bid':str(buy),'ask':str(sell),
                        'depth_usdt':str(depth),'bars':{period:len(client.candles(period,p))
                        for period in ('MIN1','MIN15','HOUR1','DAY1')}}
-        print(json.dumps({'markets':public,'capital_mode':'usdt_handoff_pearl_conversion',
+        print(json.dumps({'markets':public,'active_pairs':list(ACTIVE_PAIRS),'capital_mode':'usdt_handoff_pearl_conversion',
             'bid':str(bid),'ask':str(ask),'minimum_order_usdt':rules['min_quote_value'],
             'profit_target_net_usdt':stop_policy.load(ROOT/'runs/stop-policy.json')['profit_target_usdt'],'closed_candles':len(candles),
             'last_candle':candles[-1]['time'],'daily_candles':len(daily),
@@ -1221,7 +1227,7 @@ def main():
         ACTIVE_DIR = directory
         heartbeat(directory,'starting','啟動檢查；實盤模式會等待本機密鑰輸入')
         ledger = Ledger(directory,args.live)
-        ledger.enabled=PAIRS
+        ledger.enabled=ACTIVE_PAIRS
         pf.check_universe(ledger.state,ledger.enabled)
         funding=capital.load_request(directory) if args.live else None
         funding_pending=funding and not capital.applied(ledger.state,funding)
@@ -1231,7 +1237,7 @@ def main():
             return
         key = secret = None
         if args.live:
-            print('實盤模式：PAXG/USDT、KAS/USDT，PEARL 僅賣出追加本金；依使用者停止條件運行。')
+            print('實盤模式：KAS/USDT，PEARL 僅賣出追加本金；依使用者停止條件運行。')
             if args.credentials_stdin:
                 credentials = json.loads(sys.stdin.readline(16385))
                 key,secret = credentials.pop('key',''),credentials.pop('secret','')
@@ -1264,12 +1270,13 @@ def main():
             print('已停止：'+ledger.state['halt_reason'])
             heartbeat(directory,'halted',ledger.state['halt_reason'])
             return
+        primary=ledger.enabled[0]
         for attempt in range(3):
             try:
                 markets={p:client.rules(p) for p in ledger.enabled}
-                rules=markets[PAIR]
+                rules=markets[primary]
                 ledger.minimums={p:decimal(row['min_quote_value']) for p,row in markets.items()}
-                bid,ask = client.ticker()
+                bid,ask = client.ticker() if primary==PAIR else client.ticker(primary)
                 break
             except MarketDataUnavailable as exc:
                 if args.once or attempt == 2:
@@ -1289,12 +1296,13 @@ def main():
         if args.live and not ledger.state:
             funding=capital.initial_request(directory,fingerprint,account,funding)
         if args.live and not ledger.state and not funding:
-            raise RuntimeError('首次啟動請先在程式手動登記 PAXG／USDT 策略本金')
-        ledger.initialize(bid,account,fingerprint,allocation=funding if args.live and not ledger.state else None)
-        fees=client.trading_fees() if args.live else PAPER_FEES.copy()
+            raise RuntimeError('首次啟動請先在程式手動登記 USDT 策略本金')
+        alloc_bid=client.ticker()[0] if (funding and decimal(funding.get('PAXG','0'))>0 and primary!=PAIR) else bid
+        ledger.initialize(alloc_bid,account,fingerprint,allocation=funding if args.live and not ledger.state else None)
+        fees=(client.trading_fees() if primary==PAIR else client.trading_fees(primary)) if args.live else PAPER_FEES.copy()
         rules.update(fees)
         if args.live:
-            ledger.state=capital.apply(ledger.state,funding,account,bid,fees['taker_fee_rate'])
+            ledger.state=capital.apply(ledger.state,funding,account,alloc_bid,fees['taker_fee_rate'])
         ledger.state['trading_fees']=fees
         ledger.save()
         if account:
@@ -1347,7 +1355,7 @@ def main():
                 if ledger.state['pending']:
                     heartbeat(directory,'waiting_order','限價掛單保留；持續核對，等待下次決策')
                 bid,ask=ledger.marks(client)
-                reason = ledger.stop_reason(bid,decimal(rules['min_quote_value']))
+                reason = ledger.stop_reason(bid,decimal(rules['min_quote_value']),pair=primary)
                 can_fund=(args.live and not ledger.state['pending'] and current_account['PEARL']['free']>0)
                 if reason and not (can_fund and reason=='below_minimum_order_value'):
                     handle_stop(reason,client,ledger,rules)
@@ -1367,7 +1375,7 @@ def main():
                     heartbeat(directory,'funding','核對 PEARL 換匯條件')
                     if convert_pearl(client,ledger,current_account):
                         bid,ask=ledger.marks(client)
-                        reason=ledger.stop_reason(bid,decimal(rules['min_quote_value']))
+                        reason=ledger.stop_reason(bid,decimal(rules['min_quote_value']),pair=primary)
                     if (directory/'STOP').exists():
                         break
                 if reason:

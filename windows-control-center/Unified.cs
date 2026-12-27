@@ -31,13 +31,13 @@ namespace Unified {
   public static void Status(string service,string state){lock(gate){if(!states.ContainsKey(service)||states[service]!=state||!times.ContainsKey(service)||(DateTime.UtcNow-times[service]).TotalSeconds>=30){states[service]=state;times[service]=DateTime.UtcNow;Event(service,state,"status");}}}
  }
  internal static class ApiFeedback {
-  public const string QuoteUrl="https://api.big.one/api/v3/asset_pairs/PAXG-USDT/ticker";
+  public const string QuoteUrl="https://api.big.one/api/v3/asset_pairs/KAS-USDT/ticker";
   public static bool ValidQuote(string json){
    try{
     var result=new JavaScriptSerializer{MaxJsonLength=32768}.DeserializeObject(json);
     if(!object.Equals(Data.Get(result,"code"),0))return false;
     object quote=Data.Get(result,"data");
-    if(Data.Text(quote,"asset_pair_name","PAXG-USDT")!="PAXG-USDT")return false;
+    if(Data.Text(quote,"asset_pair_name","KAS-USDT")!="KAS-USDT")return false;
     double bid=Data.Num(Data.Get(quote,"bid"),"price"),ask=Data.Num(Data.Get(quote,"ask"),"price");
     return bid>0 && ask>=bid && !double.IsInfinity(ask);
    }catch{return false;}
@@ -75,7 +75,7 @@ namespace Unified {
   readonly bool preview;readonly TabControl tabs=new TabControl{Dock=DockStyle.Fill};readonly Label overview=new Label(),network=new Label(),apiStatus=new Label(),sshStatus=new Label(),backupStatus=new Label();
   readonly TextBox key=new TextBox{UseSystemPasswordChar=true},secret=new TextBox{UseSystemPasswordChar=true},sshPassword=new TextBox{UseSystemPasswordChar=true},sshHost=new TextBox{Text="192.0.2.1"},sshUser=new TextBox{Text="routeradmin"};
   readonly NumericUpDown sshPort=new NumericUpDown{Minimum=1,Maximum=65535,Value=22};
-  readonly NumericUpDown capitalPaxg=Money(0),capitalUsdt=Money(0);
+  readonly NumericUpDown capitalUsdt=Money(0);
   readonly NumericUpDown profit=Money(1000),loss=Money(0),drawdown=Money(0),minutes=Money(0);
   readonly ComboBox profitAction=new ComboBox{DropDownStyle=ComboBoxStyle.DropDownList},lossAction=new ComboBox{DropDownStyle=ComboBoxStyle.DropDownList};readonly CheckBox minimum=new CheckBox{Text="資金低於交易所最低單額時停止",Checked=true,AutoSize=true};
   readonly Button start=new Button{Text="啟動實盤",Enabled=false,AutoSize=true},verify=new Button{Text="驗證 API（唯讀）",AutoSize=true};
@@ -258,7 +258,7 @@ namespace Unified {
    if(retina==null||learn==null)return "";
    return "\n感測輸入 "+Data.Text(retina,"channels_active")+"/"+Data.Text(retina,"channels_total")+"　成交後待評估 "+Data.Text(learn,"pending_evaluations")+" 筆　這輪配對 "+Data.Text(learn,"matched_fills")+" 筆　更新 "+Data.Text(learn,"updated_synapses")+" 個突觸";
   }
-  void NeuralTab(){var p=Page("神經元／API");neural.Width=1000;Add(p,neural);neuralText.AutoSize=true;neuralText.MaximumSize=new Size(1000,0);Add(p,neuralText);Add(p,neuralPending);Field(p,"BigONE API Key（僅在本程式輸入）",key);Field(p,"API Secret（只在記憶體，不寫入 LOG）",secret);var row=new FlowLayoutPanel{AutoSize=true};row.Controls.Add(Button("首次現貨盤點／換 USDT",async()=>await PrepareSpot()));row.Controls.Add(verify);row.Controls.Add(start);row.Controls.Add(Button("要求停止實盤",async()=>await Control("stop",new Dictionary<string,object>())));row.Controls.Add(Button("只讀 Dashboard",()=>Process.Start(new ProcessStartInfo("http://127.0.0.1:8765/"){UseShellExecute=true})));row.Controls.Add(Button("由手機輸入 API",async()=>await MobileRequest("bigone",new{})));Add(p,row);apiStatus.AutoSize=true;apiStatus.MaximumSize=new Size(1000,0);Add(p,apiStatus);verify.Click+=async(s,e)=>await VerifyApi();start.Click+=async(s,e)=>await StartApi();Add(p,Label("PAXG 與 KAS 雙幣實盤 · PEARL 僅賣出換 USDT。更新價格與餘額後參考近期實操；每輪 20 秒內決策，逾時捨棄訊號；斷線恢復後先核對原訂單，禁止重送未知委託。"));}
+  void NeuralTab(){var p=Page("神經元／API");neural.Width=1000;Add(p,neural);neuralText.AutoSize=true;neuralText.MaximumSize=new Size(1000,0);Add(p,neuralText);Add(p,neuralPending);Field(p,"BigONE API Key（僅在本程式輸入）",key);Field(p,"API Secret（只在記憶體，不寫入 LOG）",secret);var row=new FlowLayoutPanel{AutoSize=true};row.Controls.Add(Button("首次現貨盤點／換 USDT",async()=>await PrepareSpot()));row.Controls.Add(verify);row.Controls.Add(start);row.Controls.Add(Button("要求停止實盤",async()=>await Control("stop",new Dictionary<string,object>())));row.Controls.Add(Button("只讀 Dashboard",()=>Process.Start(new ProcessStartInfo("http://127.0.0.1:8765/"){UseShellExecute=true})));row.Controls.Add(Button("由手機輸入 API",async()=>await MobileRequest("bigone",new{})));Add(p,row);apiStatus.AutoSize=true;apiStatus.MaximumSize=new Size(1000,0);Add(p,apiStatus);verify.Click+=async(s,e)=>await VerifyApi();start.Click+=async(s,e)=>await StartApi();Add(p,Label("KAS-USDT 單幣實盤 · PEARL 僅賣出換 USDT。更新價格與餘額後參考近期實操；每輪 20 秒內決策，逾時捨棄訊號；斷線恢復後先核對原訂單，禁止重送未知委託。"));}
   readonly Label allocationInfo=new Label{AutoSize=true,MaximumSize=new Size(950,0)};
   string AllocationSummary(object result=null){
    var folder=Path.Combine(Data.Home,"runs","bigone-dual-live");
@@ -269,8 +269,8 @@ namespace Unified {
    bool pending=request!=null&&!applied;
    string text=pending?"待核對追加，尚未入帳":applied?"上一筆追加已入帳，請勿重複登記":"目前沒有待核對的資金登記";
    if(result!=null)text+="\n本次驗證可分配的額外 USDT　"+Data.Text(result,"unallocated_usdt");
-   foreach(string asset in new[]{"PAXG","USDT"}){
-    decimal? budget=state==null?0m:OrderNumber(state,asset=="PAXG"?"base":"cash");
+   foreach(string asset in new[]{"USDT"}){
+    decimal? budget=state==null?0m:OrderNumber(state,"cash");
     if(state==null&&asset=="USDT"&&result!=null)budget=OrderNumber(result,"allocated_usdt")-(pending?OrderNumber(request,"USDT"):0m);
     decimal? add=pending?OrderNumber(request,asset):0m;
     decimal? free=OrderNumber(result,asset.ToLowerInvariant());
@@ -283,12 +283,16 @@ namespace Unified {
      if(free-budget<add)text+="　不足 "+OrderValue(add-(free-budget));
     }
    }
-   if(result!=null&&!pending)text+="\n若有額外 PAXG 或 USDT 入金，請在「策略資金／追加」登記本次追加量後重新驗證。";
+   if(state!=null){
+    decimal? kasQty=OrderNumber(Data.Get(state,"positions"),"KAS");
+    text+="\nKAS　策略持有 "+OrderValue(kasQty);
+   }
+   if(result!=null&&!pending)text+="\n若有額外 USDT 入金，請在「策略資金／追加」登記本次追加量後重新驗證。";
    return text;
   }
-  void CapitalTab(){var p=Page("策略資金／追加");Add(p,allocationInfo);allocationInfo.Text=AllocationSummary();capitalPaxg.DecimalPlaces=8;capitalUsdt.DecimalPlaces=8;capitalPaxg.Maximum=decimal.MaxValue;capitalUsdt.Maximum=decimal.MaxValue;Add(p,Label("首次只承接舊策略帳本 USDT。手動賣幣所得可於驗證後查看未分配金額，只登記要追加的部分。PEARL 達最低單額自動換成 USDT，按實收追加。"));Add(p,Label("請先停止實盤並核對掛單，再完成入金與登記。手動登記只填額外新增 PAXG 或 USDT。追加不計為獲利或獎勵；需重新驗證 API，並由你啟動後核對套用。"));Field(p,"本次新增 PAXG",capitalPaxg);Field(p,"本次新增 USDT",capitalUsdt);Add(p,Button("登記資金（未送單）",async()=>{if(preview||operating)return;try{var result=await Http("/api/capital",new{PAXG=capitalPaxg.Value.ToString(System.Globalization.CultureInfo.InvariantCulture),USDT=capitalUsdt.Value.ToString(System.Globalization.CultureInfo.InvariantCulture)});InvalidateApi();allocationInfo.Text=AllocationSummary();apiStatus.Text=Data.Text(result,"message");MessageBox.Show(apiStatus.Text+"\n"+allocationInfo.Text,"策略資金");}catch(Exception ex){MessageBox.Show(ex.Message,"資金登記未完成");}}));Add(p,Button("取消待核對登記",async()=>{if(preview)return;try{var result=await Http("/api/capital",new{cancel=true});InvalidateApi();allocationInfo.Text=AllocationSummary();MessageBox.Show(Data.Text(result,"message"),"策略資金");}catch(Exception ex){MessageBox.Show(ex.Message,"資金登記未完成");}}));}
+  void CapitalTab(){var p=Page("策略資金／追加");Add(p,allocationInfo);allocationInfo.Text=AllocationSummary();capitalUsdt.DecimalPlaces=8;capitalUsdt.Maximum=decimal.MaxValue;Add(p,Label("首次只承接舊策略帳本 USDT。手動賣幣所得可於驗證後查看未分配金額，只登記要追加的部分。PEARL 達最低單額自動換成 USDT，按實收追加。"));Add(p,Label("請先停止實盤並核對掛單，再完成入金與登記。手動登記只填額外新增 USDT（KAS-USDT 單幣實盤）。追加不計為獲利或獎勵；需重新驗證 API，並由你啟動後核對套用。"));Field(p,"本次新增 USDT",capitalUsdt);Add(p,Button("登記資金（未送單）",async()=>{if(preview||operating)return;try{var result=await Http("/api/capital",new{PAXG="0",USDT=capitalUsdt.Value.ToString(System.Globalization.CultureInfo.InvariantCulture)});InvalidateApi();allocationInfo.Text=AllocationSummary();apiStatus.Text=Data.Text(result,"message");MessageBox.Show(apiStatus.Text+"\n"+allocationInfo.Text,"策略資金");}catch(Exception ex){MessageBox.Show(ex.Message,"資金登記未完成");}}));Add(p,Button("取消待核對登記",async()=>{if(preview)return;try{var result=await Http("/api/capital",new{cancel=true});InvalidateApi();allocationInfo.Text=AllocationSummary();MessageBox.Show(Data.Text(result,"message"),"策略資金");}catch(Exception ex){MessageBox.Show(ex.Message,"資金登記未完成");}}));}
   void PolicyTab(){var p=Page("停止條件");Add(p,Label("數值 0 表示停用該項；設定儲存後於下一次安全檢查套用。"));drawdown.Maximum=100;Field(p,"淨獲利目標（USDT）",profit);Field(p,"最大淨虧損（USDT）",loss);Field(p,"最大回撤（%），相對運行期間最高淨值",drawdown);Field(p,"最長運行時間（分鐘，含斷線等待）",minutes);profitAction.Items.AddRange(new object[]{"嘗試賣為 USDT，再停止","保留資產，停止"});lossAction.Items.AddRange(new object[]{"保留資產，停止","嘗試賣為 USDT，再停止"});profitAction.SelectedIndex=0;lossAction.SelectedIndex=0;Field(p,"獲利觸發後",profitAction);Field(p,"虧損／回撤／時間觸發後",lossAction);Add(p,minimum);Add(p,Button("由手機設定停止條件",async()=>await MobileRequest("stop_policy",new{policy=Data.Read(Path.Combine(Data.Home,"runs","stop-policy.json"))})));var policy=Data.Read(Path.Combine(Data.Home,"runs","stop-policy.json"));if(policy!=null){profit.Value=(decimal)Data.Num(policy,"profit_target_usdt",1000);loss.Value=(decimal)Data.Num(policy,"max_loss_usdt");drawdown.Value=(decimal)Data.Num(policy,"max_drawdown_pct");minutes.Value=(decimal)Data.Num(policy,"max_runtime_minutes");minimum.Checked=Convert.ToBoolean(Data.Get(policy,"below_minimum",true));profitAction.SelectedIndex=Data.Text(policy,"profit_action")=="hold_assets"?1:0;lossAction.SelectedIndex=Data.Text(policy,"loss_action")=="sell_to_usdt"?1:0;}
-   Add(p,Button("儲存停止條件",()=>{if(preview)return;var settings=new{profit_target_usdt=profit.Value.ToString(System.Globalization.CultureInfo.InvariantCulture),max_loss_usdt=loss.Value.ToString(System.Globalization.CultureInfo.InvariantCulture),max_drawdown_pct=drawdown.Value.ToString(System.Globalization.CultureInfo.InvariantCulture),max_runtime_minutes=minutes.Value.ToString(System.Globalization.CultureInfo.InvariantCulture),below_minimum=minimum.Checked,profit_action=profitAction.SelectedIndex==0?"sell_to_usdt":"hold_assets",loss_action=lossAction.SelectedIndex==0?"hold_assets":"sell_to_usdt"};Data.Save(Path.Combine(Data.Home,"runs","stop-policy.json"),settings);Audit.Event("neural","configured","stop_policy_saved");MessageBox.Show("停止條件已儲存，於下一次檢查套用。","TAYA");}));Add(p,Label("雙幣餘額歸零、帳本／金鑰不符、未知委託、TLS 驗證失敗等保護必須保留。平倉是有次數上限的嘗試，不能保證成交。"));}
+   Add(p,Button("儲存停止條件",()=>{if(preview)return;var settings=new{profit_target_usdt=profit.Value.ToString(System.Globalization.CultureInfo.InvariantCulture),max_loss_usdt=loss.Value.ToString(System.Globalization.CultureInfo.InvariantCulture),max_drawdown_pct=drawdown.Value.ToString(System.Globalization.CultureInfo.InvariantCulture),max_runtime_minutes=minutes.Value.ToString(System.Globalization.CultureInfo.InvariantCulture),below_minimum=minimum.Checked,profit_action=profitAction.SelectedIndex==0?"sell_to_usdt":"hold_assets",loss_action=lossAction.SelectedIndex==0?"hold_assets":"sell_to_usdt"};Data.Save(Path.Combine(Data.Home,"runs","stop-policy.json"),settings);Audit.Event("neural","configured","stop_policy_saved");MessageBox.Show("停止條件已儲存，於下一次檢查套用。","TAYA");}));Add(p,Label("策略餘額歸零、帳本／金鑰不符、未知委託、TLS 驗證失敗等保護必須保留。平倉是有次數上限的嘗試，不能保證成交。"));}
   void RefreshColabQuota(ColabSettings cfg=null){
    try{
     var snap=ColabRunner.ReadQuotaSnapshot(cfg??ColabSettings.Load());
@@ -444,7 +448,7 @@ namespace Unified {
   void LogsTab(){var p=Page("本地 LOG／NAS");Add(p,Label("各服務狀態每 30 秒記錄一次；啟停、錯誤、斷線與恢復即時記錄。NAS 備份採用原配對簽章，斷線排隊補傳。"));backupStatus.AutoSize=true;backupStatus.MaximumSize=new Size(1000,0);Add(p,backupStatus);Add(p,Button("開啟本地紀錄資料夾",()=>{Directory.CreateDirectory(Audit.DirectoryPath);Process.Start(Audit.DirectoryPath);}));logView.Width=1000;logView.Height=430;logView.Dock=DockStyle.None;Add(p,logView);Add(p,Button("重新整理 LOG",LoadLogs));}
   string MarketRows(object state){
    string text="";
-   foreach(string pair in new[]{"PAXG-USDT","KAS-USDT"}){
+   foreach(string pair in new[]{"KAS-USDT"}){
     var row=Data.Get(Data.Get(state,"comparison"),pair);
     if(row==null){text+="\n"+pair+"　等待行情";continue;}
     text+="\n"+pair+"　訊號 "+Data.Text(row,"side")+"　操作 "+Data.Text(row,"action","待核對")+"　價差 "+Data.Text(row,"spread_pct")+"%　來回成本 "+Data.Text(row,"cost_pct")+"%";
@@ -570,7 +574,7 @@ namespace Unified {
      var list=new ListBox{Left=18,Top=66,Width=750,Height=142,HorizontalScrollbar=true};
      foreach(object option in options)list.Items.Add(Data.Text(option,"text"));
      var info=new TextBox{Left=18,Top=219,Width=750,Height=106,ReadOnly=true,Multiline=true,ScrollBars=ScrollBars.Vertical,Text=status.Replace("\n",Environment.NewLine)};
-     var allocate=new CheckBox{Left=18,Top=334,AutoSize=true,Text="本次賣出實收 USDT 全額追加為雙幣本金（未勾選則保留）"};
+     var allocate=new CheckBox{Left=18,Top=334,AutoSize=true,Text="本次賣出實收 USDT 全額追加為策略本金（未勾選則保留）"};
      var submit=new Button{Left=507,Top=390,Width=125,Height=40,Text="核對所選",Enabled=false,DialogResult=DialogResult.OK};
      var cancel=new Button{Left=642,Top=390,Width=125,Height=40,Text="關閉",DialogResult=DialogResult.Cancel};
      list.SelectedIndexChanged+=(s,e)=>submit.Enabled=list.SelectedIndex>=0;
@@ -587,7 +591,7 @@ namespace Unified {
    }catch(Exception ex){apiStatus.Text=ex.Message+" 若已確認賣出，請先重新盤點核對原單。";MessageBox.Show(apiStatus.Text,"現貨盤點");}
    finally{operating=false;verify.Enabled=true;}
   }
-  async Task StartApi(){if(preview||operating||DateTime.UtcNow>verifiedUntil||verifiedIdentity!=key.Text+"\0"+secret.Text){InvalidateApi();return;}if(MessageBox.Show("啟動後神經模型可同時持有 PAXG 和 KAS，使用同一份 USDT 買賣這兩種幣，現有及後續可用 PEARL 達最低單額即自動賣出，實收 USDT 全額追加。確定現在啟動？","啟動實盤",MessageBoxButtons.YesNo)!=DialogResult.Yes)return;await Control("start",new{key=key.Text,secret=secret.Text,confirm_live=true});key.Clear();secret.Clear();InvalidateApi();}
+  async Task StartApi(){if(preview||operating||DateTime.UtcNow>verifiedUntil||verifiedIdentity!=key.Text+"\0"+secret.Text){InvalidateApi();return;}if(MessageBox.Show("啟動後神經模型將專注操作 KAS-USDT 單幣實盤，現有及後續可用 PEARL 達最低單額即自動賣出，實收 USDT 全額追加。確定現在啟動？","啟動實盤",MessageBoxButtons.YesNo)!=DialogResult.Yes)return;await Control("start",new{key=key.Text,secret=secret.Text,confirm_live=true});key.Clear();secret.Clear();InvalidateApi();}
   async Task Control(string action,object data){if(preview||operating)return;operating=true;try{if(action=="start"&&Data.Num(await Http("/api/session"),"api_version")!=ExpectedApiVersion)throw new InvalidOperationException("後端版本不符，未啟動交易。");var result=await Http("/api/"+action,data);apiStatus.Text=Data.Text(result,"message");Audit.Event("neural",action=="stop"?"stop_requested":"starting",action);}catch(Exception ex){apiStatus.Text=ex.Message;Audit.Event("neural","error","control_failed");}finally{operating=false;}}
   object SshConfig(){return new{host=sshHost.Text,port=(int)sshPort.Value,username=sshUser.Text,password=sshPassword.Text,approved_fingerprint=approvedFingerprint};}
   async Task<object> WorkerCall(string kind,object payload){return await Task.Run(()=>{var info=new ProcessStartInfo(Data.Worker,"--"+kind){UseShellExecute=false,CreateNoWindow=true,RedirectStandardInput=true,RedirectStandardOutput=true,RedirectStandardError=true,StandardOutputEncoding=Encoding.UTF8,StandardErrorEncoding=Encoding.UTF8,WorkingDirectory=Data.Home};using(var p=Process.Start(info)){p.StandardInput.WriteLine(Data.Json(payload));p.StandardInput.Close();var output=p.StandardOutput.ReadToEndAsync();var error=p.StandardError.ReadToEndAsync();if(!p.WaitForExit(kind.StartsWith("miner-")?180000:40000)){p.Kill();throw new InvalidOperationException("SSH 連線逾時");}Task.WaitAll(output,error);if(p.ExitCode!=0)throw new InvalidOperationException("SSH 服務執行失敗，未輸出認證內容");return new JavaScriptSerializer().DeserializeObject(output.Result.Trim());}});}
@@ -625,13 +629,13 @@ namespace Unified {
   async Task Tick(){if(ticking||closing)return;ticking=true;try{if(!preview){if(legacyMiningGuard&&Process.GetProcessesByName("TayaMiningControl").Length==0&&ClaimLegacy("Local\\TayaMiningControl",ref legacyMiningMutex)){legacyMiningGuard=false;mining.Enabled=true;mining.UnifiedActivate();ApplyHandoff();}if(legacyBridgeGuard&&Process.GetProcessesByName("TAYA-Laptop-Bridge").Length==0&&ClaimLegacy("Local\\TayaLaptopBridgeController",ref legacyBridgeMutex)){legacyBridgeGuard=false;bridge.Enabled=true;bridge.UnifiedActivate();try{bridge.UnifiedStart();}catch{Audit.Status("collector","verification_required");}}Audit.Status("broadcast",Process.GetProcessesByName("obs64").Length>0?"process_running":"stopped");}if(DateTime.UtcNow>verifiedUntil)start.Enabled=false;try{
      var data=await Http("/api/status?mode=live");
      if(Data.Num(data,"api_version")!=ExpectedApiVersion){
-      InvalidateApi();verify.Enabled=false;neuralText.Text="仍連到舊版，尚未切換 PAXG 和 KAS。請先停止舊實盤並重新開啟新版。";
+      InvalidateApi();verify.Enabled=false;neuralText.Text="仍連到舊版，尚未切換 KAS-USDT 單幣模式。請先停止舊實盤並重新開啟新版。";
       return;
      }
      UpdatePending(data);
      RefreshStrategy();
      if(Data.Num(data,"api_version")==ExpectedApiVersion&&!operating)verify.Enabled=true;
-     var runtime=Data.Get(data,"runtime");string phase=Data.Text(runtime,"phase","stopped");Audit.Status("neural",phase);Audit.Status("dashboard","running");var state=Data.Get(data,"state");overview.Text="神經元："+phase+"（"+Data.Text(state,"decision_interval_seconds","20")+" 秒決策）\n挖礦："+(legacyMiningGuard?"舊控制器運行中（等待接管）":mining.UnifiedState)+"\n設備採集："+(legacyBridgeGuard?"舊控制器運行中（等待接管）":bridge.UnifiedState)+"\n"+ColabRunner.ReadQuotaSnapshot(ColabSettings.Load()).FormatOverviewLine();neural.UpdateData(data);neuralText.Text="程序："+phase+"　"+Data.Text(runtime,"detail","")+"\n帳本："+Data.Text(Data.Get(state,"positions"),"PAXG")+" PAXG / "+Data.Text(Data.Get(state,"positions"),"KAS")+" KAS / "+Data.Text(state,"cash")+" USDT　估計損益："+Data.Text(state,"estimated_pnl")+" USDT\n雙幣決策"+MarketRows(state);
+     var runtime=Data.Get(data,"runtime");string phase=Data.Text(runtime,"phase","stopped");Audit.Status("neural",phase);Audit.Status("dashboard","running");var state=Data.Get(data,"state");overview.Text="神經元："+phase+"（"+Data.Text(state,"decision_interval_seconds","20")+" 秒決策）\n挖礦："+(legacyMiningGuard?"舊控制器運行中（等待接管）":mining.UnifiedState)+"\n設備採集："+(legacyBridgeGuard?"舊控制器運行中（等待接管）":bridge.UnifiedState)+"\n"+ColabRunner.ReadQuotaSnapshot(ColabSettings.Load()).FormatOverviewLine();neural.UpdateData(data);neuralText.Text="程序："+phase+"　"+Data.Text(runtime,"detail","")+"\n帳本："+Data.Text(Data.Get(state,"positions"),"KAS")+" KAS / "+Data.Text(state,"cash")+" USDT　估計損益："+Data.Text(state,"estimated_pnl")+" USDT\nKAS 單幣決策"+MarketRows(state);
     }catch{
      Audit.Status("dashboard","offline");
      UpdatePending(null);

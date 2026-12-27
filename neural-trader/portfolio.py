@@ -42,7 +42,7 @@ def held(state):
 
 
 def check_universe(state,enabled):
-    if PAIR not in enabled or not set(enabled)<=set(PAIRS):
+    if not enabled or not set(enabled)<=set(PAIRS):
         raise ValueError('不支援的交易對')
     if state:
         if any(k!='KAS' for k in state.get('positions',{})) or any(quantity(state,p)<0 for p in PAIRS):

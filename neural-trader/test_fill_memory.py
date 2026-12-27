@@ -149,7 +149,7 @@ class FillMemoryTests(unittest.TestCase):
         directory.mkdir()
         paper=Ledger(directory,False)
         paper.initialize(D('1.56'))
-        paper.state.update(base='13',cash='0')
+        paper.state.update(base='0',cash='0',positions={'KAS':'13'})
         paper.save()
         with patch('trade_runner.PAPER',directory),patch('trade_runner.ROOT',self.path), \
              patch('trade_runner.ACTIVE_DIR',None),patch('sys.argv',['trade_runner.py','--once']), \

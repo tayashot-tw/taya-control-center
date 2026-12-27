@@ -1,5 +1,6 @@
 """Strict public stream projection. Only selected strategy amounts, no identifiers, order details or host data."""
 import math
+from bigone_client import ACTIVE_PAIRS
 
 GROUPS=('視網膜','視覺中繼','KC','左 DNp20','右 DNp20','Gate','PAM11','PPL101')
 
@@ -22,8 +23,17 @@ def public_portfolio(data):
     state=data.get('state') or {}
     if not dual or state.get('live') is not (data.get('mode')=='live'):
         return None
+    if dual.get('active_pairs'):
+        active_pairs=dual['active_pairs']
+    elif any(k=='PAXG-USDT' for k in (*(dual.get('rows') or {}),*(dual.get('quotes') or {}))):
+        active_pairs=['PAXG-USDT','KAS-USDT']
+    else:
+        active_pairs=list(ACTIVE_PAIRS)
+    assets=[symbol(p) for p in active_pairs if symbol(p)]
+    if not assets:
+        assets=['KAS']
     markets={}
-    for a in ('PAXG','KAS'):
+    for a in assets:
         pair=a+'-USDT'
         q=(dual.get('quotes') or {}).get(pair) or {}
         row=(dual.get('rows') or {}).get(pair) or {}
@@ -40,7 +50,7 @@ def public_portfolio(data):
             amount=number((dual.get('positions') or {}).get(a)),
             action=action if action in ('BUY','SELL','HOLD') else None)
     return dict(at=number(dual.get('time')),focus=symbol(dual.get('focus')),
-                cash=number(state.get('cash')),interval=number(dual.get('interval'),3600),
+                assets=assets,cash=number(state.get('cash')),interval=number(dual.get('interval'),3600),
                 markets=markets)
 
 

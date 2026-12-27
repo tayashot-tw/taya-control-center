@@ -90,7 +90,7 @@ function showTarget(s){
     ({sell_to_usdt:'達標後嘗試換為 USDT，再停止',hold_assets:'達標後保留資產並停止'})[policy?.profit_action]||'等待停止條件同步';
 }
 
-let baseAsset='PAXG';
+let baseAsset='KAS';
 let orderHistoryMode='', orderHistoryKey='', orderHistoryExpanded=false;
 function renderOrderHistory(data){
   const card=$('open-order');
@@ -109,7 +109,7 @@ function renderOrderHistory(data){
   const offline=!!data.relay_stale;
   if(orderHistoryMode!==mode){orderHistoryMode=mode;orderHistoryExpanded=false;}
   const started=Number(data.runtime?.started)*1000;
-  const version=/^\d+\.\d+\.\d+-r\d+$/.test(data.runtime?.worker_revision||'')?data.runtime.worker_revision:'';
+  const version=/^\d+\.\d+\.\d+-r\d+(?:-[a-z0-9-]+)?$/.test(data.runtime?.worker_revision||'')?data.runtime.worker_revision:'';
   const key=JSON.stringify([mode,offline,orderHistoryExpanded,history||null,started,version]);
   if(key===orderHistoryKey)return;
   orderHistoryKey=key;
@@ -137,7 +137,9 @@ function renderOrderHistory(data){
   }
   const names={NEW:'新掛',KEEP:'保留原單',CANCEL:'撤單'};
   const whyCancel={TREND_LOST:'趨勢轉弱',ABOVE_NET_CEILING:'超過費後買價上限',BELOW_REACH_FLOOR:'低於回落範圍',
-    RESIZE:'調整數量',REPRICE:'調整限價',SIDE_CHANGED:'買賣方向改變'};
+    RESIZE:'調整數量',REPRICE:'調整限價',SIDE_CHANGED:'買賣方向改變',ABOVE_POSITION_CAP:'達單幣倉位上限',
+    RISK_REPRICE_DOWN:'風控降價貼盤',RISK_ESCALATE_MARKETABLE:'風控升格立即成交',
+    TP_BELOW_THRESHOLD:'未達分批停利門檻',TRAILING_STOP_CLEARED:'移動止盈解除',STOP_LOSS_RECOVERED:'停損解除'};
   const colors={NEW:'#7dddd0',KEEP:'#a9bcd2',CANCEL:'#f6c089'};
   const fmt=n=>Number(n).toLocaleString('en-US',{maximumFractionDigits:10});
   for(const r of rows.slice(0,orderHistoryExpanded?40:6)){
@@ -189,11 +191,11 @@ function renderDual(data){
   if(!panel){
     panel=document.createElement('section');
     panel.id='dual-markets';
-    panel.setAttribute('aria-label','PAXG 和 KAS 同步行情與決策');
+    panel.setAttribute('aria-label','KAS 行情與決策');
     panel.style.cssText='margin:16px 0 22px;background:#111721;border:1px solid #293342;border-radius:15px;overflow:hidden;color:#e7edf5;font-variant-numeric:tabular-nums';
     anchor.after(panel);
     const header=cell(panel,'div',null,'display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:7px;padding:14px 13px');
-    cell(header,'strong','雙幣行情與決策','font-size:16px;letter-spacing:.05em');
+    cell(header,'strong','KAS 行情與決策','font-size:16px;letter-spacing:.05em').id='dual-title';
     cell(header,'span',null,'color:#a9bbd2;font-size:12px').id='dual-timestamp';
     const bar=cell(panel,'div',null,'display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:9px;padding:0 13px 12px');
     cell(bar,'div',null,'color:#d5deee;font-size:13px').id='dual-cash';
@@ -203,27 +205,33 @@ function renderDual(data){
       b.type='button';b.dataset.scale=scale;
       b.addEventListener('click',()=>{fixedScale=scale;if(fixedSnapshot)renderDual(fixedSnapshot);});
     }
-    cell(panel,'div',null,'display:grid;grid-template-columns:repeat(2,minmax(0,1fr));border-top:1px solid #293342').id='dual-prices';
+    cell(panel,'div',null,'display:grid;grid-template-columns:repeat(1,minmax(0,1fr));border-top:1px solid #293342').id='dual-prices';
     cell(panel,'div').id='dual-comparison';
     cell(panel,'div',null,'padding:10px 12px;font-size:11px;color:#9cacc1;line-height:1.6').id='dual-caption';
   }
   panel.hidden=false;
+  const pairs=Array.isArray(x.active_pairs)&&x.active_pairs.length?x.active_pairs:['KAS-USDT'];
+  const titleText=pairs.length===1?pairs[0].split('-')[0]+' 單幣行情與決策':'雙幣行情與決策';
+  if($('dual-title'))$('dual-title').textContent=titleText;
+  panel.setAttribute('aria-label',titleText);
   const stale=!x.time||data.server_time-x.time>90||data.relay_stale;
   const fmt=(v,n=4,unit='')=>v==null||v===''||!Number.isFinite(+v)?'—':number(v,n)+unit;
   const time=t=>t?when(+t*1000).split(' ').pop():'—';
   $('dual-timestamp').textContent=(stale?'上次紀錄 ':'決策 ')+time(x.time)+(x.interval?' · 每 '+x.interval+' 秒':'');
-  $('dual-cash').textContent='共用 USDT  '+fmt(data.state?.cash,6);
+  $('dual-cash').textContent=(pairs.length===1?'可用 USDT  ':'共用 USDT  ')+fmt(data.state?.cash,6);
   for(const b of panel.querySelectorAll('button[data-scale]')){
     const active=b.dataset.scale===fixedScale;
     b.setAttribute('aria-pressed',String(active));
     b.style.cssText='font-size:12px;min-height:32px;padding:4px 10px;border:1px solid #354258;border-radius:7px;cursor:pointer;color:'+(active?'#081711;background:#85ddc8':'#bdcce0;background:#182132');
   }
   const cols=$('dual-prices'),body=$('dual-comparison');
+  cols.style.gridTemplateColumns='repeat('+pairs.length+',minmax(0,1fr))';
   cols.replaceChildren();body.replaceChildren();
-  const pairs=['PAXG-USDT','KAS-USDT'];
   const rows=pairs.map(p=>x.rows?.[p]||{});
-  const colors=['#edc582','#89cedf'];
-  const digits=i=>i===0?2:6;
+  const colors=pairs.map(p=>p==='PAXG-USDT'?'#edc582':'#89cedf');
+  const digits=i=>pairs[i]==='PAXG-USDT'?2:6;
+  const posDigits=i=>pairs[i]==='PAXG-USDT'?8:4;
+  const amtDigits=i=>pairs[i]==='PAXG-USDT'?4:2;
   const views=pairs.map((p,i)=>{
     const symbol=p.split('-')[0],row=rows[i],color=colors[i];
     const single=data.market?.ticker;
@@ -259,13 +267,13 @@ function renderDual(data){
     return {q,row,symbol};
   });
   const item=(label,values,accent=false)=>{
-    const line=cell(body,'div',null,'display:grid;grid-template-columns:minmax(72px,24%) repeat(2,minmax(0,1fr));border-top:1px solid #222e3c;font-size:clamp(11px,2.5vw,13px);line-height:1.5;align-items:stretch');
+    const line=cell(body,'div',null,'display:grid;grid-template-columns:minmax(72px,24%) repeat('+pairs.length+',minmax(0,1fr));border-top:1px solid #222e3c;font-size:clamp(11px,2.5vw,13px);line-height:1.5;align-items:stretch');
     cell(line,'div',label,'padding:8px 6px 8px 10px;color:#9aacc4;align-self:center');
     values.forEach((v,i)=>cell(line,'div',v??'—','padding:8px 6px;border-left:1px solid #222e3c;overflow-wrap:anywhere;white-space:pre-line;color:'+(accent?colors[i]:'#dae4f1')+';font-weight:'+(accent?'600':'400')));
   };
-  item('市場',['PAXG','KAS'],true);
+  item('市場',pairs.map(p=>p.split('-')[0]),true);
   item('買一 / 賣一',views.map(({q},i)=>fmt(q.bid,digits(i))+' / '+fmt(q.ask,digits(i))));
-  item('持倉',views.map(({symbol},i)=>data.state?fmt(x.positions?.[symbol],i?4:8):'—'));
+  item('持倉',views.map(({symbol},i)=>data.state?fmt(x.positions?.[symbol],posDigits(i)):'—'));
   item('原始訊號',rows.map(r=>r.skipped?'已略過':r.raw_side||r.side||'—'));
   item('本輪操作',views.map(({row:r,symbol})=>stale?'上次 · '+(r.action||'—'):x.order_pair===symbol+'-USDT'?'掛單核對中':r.submitted?'已送 '+r.action:r.action||(r.eligible===false?'HOLD':'待核對')),true);
   item('判斷原因',rows.map(r=>r.reason||(r.submitted?'已送出，依成交回報為準':r.eligible?'通過初篩':'等待評估')));
@@ -275,7 +283,7 @@ function renderDual(data){
     item('兩條件交集',rows.map(r=>r.window_gap_ticks==null?'—':+r.window_gap_ticks===0?'有交集':'差 '+fmt(r.window_gap_ticks,0)+' 檔'));
   }
   item('候選限價',rows.map((r,i)=>fmt(r.proposed_price,digits(i))));
-  item('候選數量',rows.map((r,i)=>fmt(r.proposed_amount,i?2:4)));
+  item('候選數量',rows.map((r,i)=>fmt(r.proposed_amount,amtDigits(i))));
   item('候選 USDT',rows.map(r=>fmt(r.proposed_quote_usdt)));
   item('5 分 / 15 分',rows.map(r=>fmt(r.short_return_pct,3,'%')+' / '+fmt(r.quarter_return_pct,3,'%')));
   item('扣費後空間',rows.map(r=>fmt(r.net_room_pct,4,'%')));
@@ -291,7 +299,7 @@ function renderDual(data){
 function render(data){
   renderDual(data);
   renderOrderHistory(data);
-  baseAsset=data.pair==='KAS-USDT'?'KAS':'PAXG';
+  baseAsset=data.pair==='PAXG-USDT'?'PAXG':'KAS';
   const title=$('base')?.previousElementSibling;
   if(title){ title.firstChild.textContent=baseAsset+' 持倉 ';title.querySelector('span').textContent=baseAsset; }
   const filled=$('order-filled')?.previousElementSibling;
